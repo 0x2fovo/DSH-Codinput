@@ -29,7 +29,7 @@ const CSS = `
   background: var(--dsw-specific-input-major, color-mix(in srgb, currentColor 4%, transparent));
   box-shadow: var(--dsw-elevation-soft, none); font-size: var(--dsh-content-font-size, 14px);
   line-height: calc(24px + var(--dsh-content-font-delta, 0px));
-  border: 0; border-radius: var(--dsw-radius-panel, 22px); flex-direction: column; gap: 0; padding-top: 4px; display: flex; position: relative; min-width: 0; }
+  border: 0; border-radius: var(--dsw-radius-panel, 22px); flex-direction: column; gap: 0; padding-top: 2px; display: flex; position: relative; min-width: 0; }
 /* 官方 InputBar overlayAnchor 同构：覆盖 conversation.input.overlay 座位的
    零高绝对定位条，位于卡片顶边。官方 MenuView（/ 候选）与 PopupSelectView
    （/model、/permission 等弹层）以它为包含块、用 bottom:calc(100% + 4px) 浮出
@@ -62,11 +62,11 @@ const CSS = `
 .dci-rip::after { content: ''; position: absolute; inset: 0; margin: auto; border-radius: 3px; background: transparent; transition: background 0.12s; }
 .dci-rip[data-axis="y"]::after { height: 3px; width: 44px; }
 .dci-rip:hover::after, .dci-rip[data-dragging="true"]::after { background: var(--dsw-alias-state-business-primary, currentColor); }
-.dci-accessory { position: relative; align-items: center; gap: 2px; padding: 6px 12px 0; display: flex; }
+.dci-accessory { position: relative; align-items: center; gap: 2px; padding: 2px 12px 0; display: flex; }
 .dci-accessory .dci-iconbtn { position: relative; z-index: 1; }
 .dci-iconbtn {
   display: inline-flex; align-items: center; justify-content: center;
-  width: 26px; height: 26px; padding: 0; border: none; border-radius: 6px;
+  width: 22px; height: 22px; padding: 0; border: none; border-radius: 6px;
   background: transparent; color: inherit; opacity: 0.62; cursor: pointer;
 }
 .dci-iconbtn:hover { opacity: 1; background: var(--dsw-alias-interactive-bg-hover, color-mix(in srgb, currentColor 8%, transparent)); }
@@ -75,8 +75,8 @@ const CSS = `
 
 /* ===== 编辑区（无框，由卡片承担外观）===== */
 /* 拖过上下缘后 body 固定高（--dci-body-h），未拖时高度随内容、46vh 封顶。 */
-.dci-body { position: relative; display: flex; gap: 0; min-height: 60px; max-height: var(--dci-body-max, 46vh); overflow: hidden; }
-.dci-body[style*="--dci-body-h"] { height: var(--dci-body-h); }
+.dci-body { position: relative; display: flex; gap: 0; min-height: 30px; max-height: var(--dci-body-max, 46vh); overflow: hidden; }
+.dci-body[style*="--dci-body-h"] { height: var(--dci-body-h); min-height: 0; }
 /* 分屏：grid 等宽两栏（fr 计入 padding/border，两栏边界严格居中；flex
  * 会把预览栏的横向 padding 泄漏进空间分配，做不到对半）。行高必须
  * minmax(0,1fr)+两栏 min-height:0：隐式 auto 行随内容撑高、不受 max-height
@@ -311,7 +311,7 @@ button.dci-attach-body { color: inherit; font: inherit; text-align: left; backgr
   width: var(--dci-grip-corner); height: var(--dci-grip-corner); cursor: nwse-resize; }
 /* 拖动区：铺满 accessory 行（左右与 .dci-rip 对称齐平，按钮在 z-index:1 之上），
    使居中抓取条与官方 Tooltip 气泡都严格落在卡片正中。 */
-.dci-float-dragzone { position: absolute; inset: 6px 12px 0; z-index: 0; cursor: grab; touch-action: none;
+.dci-float-dragzone { position: absolute; inset: 2px 12px 0; z-index: 0; cursor: grab; touch-action: none;
   display: flex; align-items: center; justify-content: center; }
 .dci-float-dragzone::after { content: ''; width: 34px; height: 3px; border-radius: 999px;
   background: var(--dsw-alias-label-tertiary, currentColor); opacity: 0;

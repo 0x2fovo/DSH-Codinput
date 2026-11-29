@@ -108,7 +108,7 @@ Replace `desktop` with your local profile name. Restart the desktop app afterwar
   dsh plugin --profile desktop add link:/abs/path/to/DSH-Codinput
   ```
 
-- **Manual profile config** (`~/.dsh/profiles/desktop/package.json`): add `"dsh-codinput": "^0.6.2"` to `dependencies`, append `"dsh-codinput"` to `dsh.profile.bundles`, run `dsh plugin --profile desktop install`, and restart the desktop app.
+- **Manual profile config** (`~/.dsh/profiles/desktop/package.json`): add `"dsh-codinput": "^0.6.3"` to `dependencies`, append `"dsh-codinput"` to `dsh.profile.bundles`, run `dsh plugin --profile desktop install`, and restart the desktop app.
 
 ## Theme / skin
 

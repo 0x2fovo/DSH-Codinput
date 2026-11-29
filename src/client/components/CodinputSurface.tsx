@@ -17,7 +17,7 @@ import type {
   UseProjection,
 } from '../host-types';
 import { stash, useService } from '../services';
-import { loadPrefs, savePrefs, usePref, type CodinputPrefs } from '../prefs';
+import { BODY_HEIGHT_MIN, loadPrefs, savePrefs, usePref, type CodinputPrefs } from '../prefs';
 import { resolveSubmitMode, useBusyEnterBehavior } from '../submission';
 import { addFilesToDraft, bindSessionFilePicker, dragHasFiles } from '../attachments';
 import { diagError, diagSession, diagWindow } from '../diag';
@@ -221,11 +221,13 @@ export function CodinputSurface(props: CodinputSurfaceProps): JSX.Element {
     const handle = event.currentTarget;
     const startY = event.clientY;
     const baseH =
-      bodyHeight ?? Math.max(60, cardRef.current?.querySelector('.dci-body')?.getBoundingClientRect().height ?? 0);
+      bodyHeight ?? Math.max(BODY_HEIGHT_MIN, cardRef.current?.querySelector('.dci-body')?.getBoundingClientRect().height ?? 0);
     handle.dataset.dragging = 'true';
     let nextH = bodyHeight;
+    let moved = false;
     const onMove = (e: PointerEvent): void => {
-      nextH = Math.round(Math.min(window.innerHeight - 260, Math.max(96, baseH - (e.clientY - startY))));
+      moved = true;
+      nextH = Math.round(Math.min(window.innerHeight - 260, Math.max(BODY_HEIGHT_MIN, baseH - (e.clientY - startY))));
       setBodyHeight(nextH);
     };
     const detach = (): void => {
@@ -237,7 +239,7 @@ export function CodinputSurface(props: CodinputSurfaceProps): JSX.Element {
     };
     const onUp = (): void => {
       detach();
-      savePrefs({ composerBodyHeight: nextH });
+      if (moved) savePrefs({ composerBodyHeight: nextH });
     };
     cleanupDragRef.current = detach;
     try {
@@ -248,6 +250,11 @@ export function CodinputSurface(props: CodinputSurfaceProps): JSX.Element {
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
+  };
+  const resetBodyHeight = (): void => {
+    if (side || float || bodyHeight === null) return;
+    setBodyHeight(null);
+    savePrefs({ composerBodyHeight: null });
   };
 
   // 服务响应式读取：conversation 异步就绪时立即触发重算；会话面瞬时未绑定时再短轮询兜底。
@@ -540,7 +547,7 @@ export function CodinputSurface(props: CodinputSurfaceProps): JSX.Element {
             <InputSlotSeat slot={OVERLAY_SLOT} sessionId={sessionId} standard={inputStandard} />
           ) : null}
         </div>
-        <div className="dci-rip" data-axis="y" data-side="top" onPointerDown={startDrag} />
+        <div className="dci-rip" data-axis="y" data-side="top" onPointerDown={startDrag} onDoubleClick={resetBodyHeight} />
         <div className="dci-accessory">
           <Tooltip label={t('head.edit')} side="top" delayMs={500} portal>
             <button type="button" className="dci-iconbtn" data-on={editOn} onClick={toggleEdit} aria-label={t('head.edit')}>

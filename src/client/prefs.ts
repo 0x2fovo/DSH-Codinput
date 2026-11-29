@@ -94,8 +94,8 @@ const PERM_KEY = 'dsh-codinput.permission-applied';
  */
 const LEGACY_KEYS = ['sendKey', 'lineBreakKey', 'floating'] as const;
 
-/** 数值字段允许区间：与 UI 的拖拽/缩放夹取一致，兼作脏数据兜底。 */
-const BODY_HEIGHT_MIN = 96;
+/** 数值字段允许区间：BODY_HEIGHT_MIN 与 CodinputSurface 顶边拖拽下限共用，兼作脏数据兜底。 */
+export const BODY_HEIGHT_MIN = 30;
 const BODY_HEIGHT_MAX = 4000;
 const FLOAT_W_MIN = 360;
 const FLOAT_H_MIN = 140;

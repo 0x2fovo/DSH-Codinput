@@ -254,6 +254,14 @@ console.log('== DSH-Codinput unit tests ==');
     const resolved = loadPrefs();
     assert.equal(resolved.sendHotkey, DEFAULT_PREFS.sendHotkey);
     assert.equal(resolved.lineBreakHotkey, DEFAULT_PREFS.lineBreakHotkey);
+
+    // composerBodyHeight 区间夹取与零/空值回退
+    const { normalizePrefs, BODY_HEIGHT_MIN } = mod.prefs;
+    assert.equal(BODY_HEIGHT_MIN, 30);
+    assert.equal(normalizePrefs({ composerBodyHeight: 10 }).composerBodyHeight, BODY_HEIGHT_MIN);
+    assert.equal(normalizePrefs({ composerBodyHeight: 30 }).composerBodyHeight, 30);
+    assert.equal(normalizePrefs({ composerBodyHeight: 0 }).composerBodyHeight, null);
+    assert.equal(normalizePrefs({ composerBodyHeight: null }).composerBodyHeight, null);
   });
 
   // ---------- 3. slotEntry ----------

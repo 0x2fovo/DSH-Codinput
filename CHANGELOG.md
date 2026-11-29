@@ -2,6 +2,22 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.6.3] — 2026-11-29（普通模式最小高度对齐官方输入框并支持双击顶边恢复自动高度）
+
+### 修复
+
+- **普通模式最小高度对齐官方输入框（Issue #20）**：修复此前拖拽下限 `BODY_HEIGHT_MIN = 96` 高于未拖拽默认高度（`60px`）导致越拖越高的缺陷，现导出并统一 `BODY_HEIGHT_MIN = 30`；同步收紧 `.dci-card` 顶内边距（`4px → 2px`）、`.dci-accessory` 顶部留白（`6px → 2px`）、`.dci-iconbtn`（`26×26 → 22×22`）、`.dci-float-dragzone` 对齐（`inset: 2px 12px 0`）与 `.dci-body` 默认最小高度（`60px → 30px`），并为手动拖高态 `.dci-body[style*="--dci-body-h"]` 补充 `min-height: 0`；调整 CodeMirror `.cm-content` 内边距为 `4px 0` 与 `.dci-pos` `bottom: 4px` 保证单行无滚动条。默认态与拖至最小态整卡总高均为 `98px`（与官方 `InputBar` `8 + 36 + 12 + 42 = 98px` 逐像素一致）。
+
+### 优化
+
+- **双击顶边把手恢复自动增高**：在普通模式下双击顶边调节把手 `.dci-rip` 可清除固定高度（`composerBodyHeight = null`），一键恢复随内容自动增高；普通点击未拖动时不再写入 `composerBodyHeight` 偏好。
+
+### 质量与验证
+
+- `scripts/test-unit.mjs` `prefs` 用例补充 `BODY_HEIGHT_MIN === 30` 与 `composerBodyHeight` 区间夹取/空值回退断言（**16/16** 组零依赖单测全过）。
+- `npm run prepublishOnly`（`check:popup` + `npm test` 16/16 + `npm run build` + `tsc --noEmit`）全过。
+- `lib/client.js`：`3,543,367 B`（gzip `1,159,792 B` / brotli `958,061 B`），md5 `4b4823d3712dc9707b945c023364f106`，sha256 `3ed745c27d0526159b1627c01571650a245cd38d7ccf8ebe211e30e4fa6b5ff7`。
+
 ## [0.6.2] — 2026-11-27（修复运行中排队/插话跟随宿主设置与用户消息 Markdown 兼容 dsh-rewind）
 
 ### 修复

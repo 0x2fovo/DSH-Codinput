@@ -40,7 +40,7 @@ const EDITOR_SHADOW_CSS = `
 .dci-pos {
   position: absolute;
   right: 10px;
-  bottom: 6px;
+  bottom: 4px;
   font-size: 11px;
   color: var(--dsw-alias-label-caption, currentColor);
   opacity: 0.75;
@@ -290,7 +290,7 @@ function baseTheme(fontFamily: string): Extension {
     },
     '.cm-content': {
       caretColor: 'var(--dsw-alias-state-business-primary, currentColor)',
-      paddingBottom: '8px',
+      padding: '4px 0',
       ...LITERAL_TEXT_STYLES,
     },
     '.cm-content::selection, .cm-content ::selection': {
