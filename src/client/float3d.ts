@@ -346,3 +346,117 @@ export function clearFloat3dPose(el: HTMLElement): void {
   const s = el.style;
   for (const name of CSS_VARS) s.removeProperty(name);
 }
+
+/** 3D 变换作用在 z = 0 平面上的 3×3 齐次单应矩阵（列向量按 CSS matrix3d 列主序映射）。 */
+export interface PlaneHomography {
+  readonly m11: number;
+  readonly m12: number;
+  readonly m14: number;
+  readonly m21: number;
+  readonly m22: number;
+  readonly m24: number;
+  readonly m41: number;
+  readonly m42: number;
+  readonly m44: number;
+}
+
+const MATRIX2D_RE = /^matrix\(\s*([^)]+)\s*\)$/;
+const MATRIX3D_RE = /^matrix3d\(\s*([^)]+)\s*\)$/;
+
+function isIdentityPlane(p: PlaneHomography): boolean {
+  return (
+    Math.abs(p.m11 - 1) < 1e-6 &&
+    Math.abs(p.m22 - 1) < 1e-6 &&
+    Math.abs(p.m44 - 1) < 1e-6 &&
+    Math.abs(p.m12) < 1e-6 &&
+    Math.abs(p.m21) < 1e-6 &&
+    Math.abs(p.m14) < 1e-9 &&
+    Math.abs(p.m24) < 1e-9 &&
+    Math.abs(p.m41) < 1e-6 &&
+    Math.abs(p.m42) < 1e-6
+  );
+}
+
+/** 解析 `getComputedStyle(el).transform` 为平面单应矩阵；无变换或恒等变换返回 `null`。 */
+export function parseCssTransformPlane(transform: string): PlaneHomography | null {
+  if (!transform) return null;
+  const trimmed = transform.trim();
+  if (!trimmed || trimmed === 'none') return null;
+
+  const m2d = MATRIX2D_RE.exec(trimmed);
+  if (m2d) {
+    const nums = m2d[1].split(',').map((s) => Number(s.trim()));
+    if (nums.length !== 6 || !nums.every(Number.isFinite)) return null;
+    const plane: PlaneHomography = {
+      m11: nums[0],
+      m12: nums[1],
+      m14: 0,
+      m21: nums[2],
+      m22: nums[3],
+      m24: 0,
+      m41: nums[4],
+      m42: nums[5],
+      m44: 1,
+    };
+    return isIdentityPlane(plane) ? null : plane;
+  }
+
+  const m3d = MATRIX3D_RE.exec(trimmed);
+  if (m3d) {
+    const nums = m3d[1].split(',').map((s) => Number(s.trim()));
+    if (nums.length !== 16 || !nums.every(Number.isFinite)) return null;
+    const plane: PlaneHomography = {
+      m11: nums[0],
+      m12: nums[1],
+      m14: nums[3],
+      m21: nums[4],
+      m22: nums[5],
+      m24: nums[7],
+      m41: nums[12],
+      m42: nums[13],
+      m44: nums[15],
+    };
+    return isIdentityPlane(plane) ? null : plane;
+  }
+
+  return null;
+}
+
+/** 解析 `getComputedStyle(el).transformOrigin` 的局部坐标（px）；非有限数回退到元素中心。 */
+export function parseTransformOrigin(origin: string, fallbackW: number, fallbackH: number): { x: number; y: number } {
+  const parts = origin.trim().split(/\s+/);
+  const ox = parts.length > 0 ? parseFloat(parts[0]) : NaN;
+  const oy = parts.length > 1 ? parseFloat(parts[1]) : NaN;
+  return {
+    x: Number.isFinite(ox) ? ox : fallbackW / 2,
+    y: Number.isFinite(oy) ? oy : fallbackH / 2,
+  };
+}
+
+/**
+ * 将 3D 透视投影后的视口屏幕坐标 `(screenX, screenY)` 逆映射回未变换的平面坐标。
+ * 用于让 CodeMirror 在 3D 倾角下做精确的 `posAtCoords` 点击/选区命中判定。
+ */
+export function unprojectFloat3dPoint(
+  screenX: number,
+  screenY: number,
+  originX: number,
+  originY: number,
+  plane: PlaneHomography,
+): { x: number; y: number } | null {
+  const sx = screenX - originX;
+  const sy = screenY - originY;
+  const a = plane.m11 - sx * plane.m14;
+  const b = plane.m21 - sx * plane.m24;
+  const e = sx * plane.m44 - plane.m41;
+  const c = plane.m12 - sy * plane.m14;
+  const d = plane.m22 - sy * plane.m24;
+  const f = sy * plane.m44 - plane.m42;
+  const det = a * d - b * c;
+  if (!Number.isFinite(det) || Math.abs(det) < 1e-9) return null;
+  const u = (e * d - b * f) / det;
+  const v = (a * f - e * c) / det;
+  const w = plane.m14 * u + plane.m24 * v + plane.m44;
+  if (!Number.isFinite(u) || !Number.isFinite(v) || !Number.isFinite(w) || w <= 1e-6) return null;
+  return { x: originX + u, y: originY + v };
+}

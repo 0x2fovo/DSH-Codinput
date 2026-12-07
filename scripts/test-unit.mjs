@@ -833,5 +833,234 @@ console.log('== DSH-Codinput unit tests ==');
     assert.equal(normalizePrefs({ fontFamily: 'Fira Code; color: red' }).fontFamily, 'Fira Code color: red');
   });
 
+  // ---------- 13. float3d unprojection & cm installEditor3dCompat ----------
+  await test('float3d: parseCssTransformPlane, parseTransformOrigin & projective unprojectFloat3dPoint', () => {
+    const { parseCssTransformPlane, parseTransformOrigin, unprojectFloat3dPoint } = mod.float3d;
+
+    assert.equal(parseCssTransformPlane(''), null);
+    assert.equal(parseCssTransformPlane('none'), null);
+    assert.equal(parseCssTransformPlane('matrix(1, 0, 0, 1, 0, 0)'), null);
+    assert.equal(parseCssTransformPlane('matrix3d(1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1)'), null);
+    assert.equal(parseCssTransformPlane('matrix(1, 2)'), null);
+    assert.equal(parseCssTransformPlane('matrix3d(1, NaN, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)'), null);
+
+    const m2d = parseCssTransformPlane('matrix(0.985, 0, 0, 0.985, 10, -20)');
+    assert.deepEqual(m2d, { m11: 0.985, m12: 0, m14: 0, m21: 0, m22: 0.985, m24: 0, m41: 10, m42: -20, m44: 1 });
+
+    assert.deepEqual(parseTransformOrigin('360px 120px', 720, 240), { x: 360, y: 120 });
+    assert.deepEqual(parseTransformOrigin('360px 120px 0px', 720, 240), { x: 360, y: 120 });
+    assert.deepEqual(parseTransformOrigin('auto', 720, 240), { x: 360, y: 120 });
+
+    // 构造精确 CSS 4×4 列主序矩阵：perspective(d) * translate3d(0, 0, tz) * rotateX(rx) * rotateY(ry)
+    const mul4 = (A, B) => {
+      const out = new Array(16).fill(0);
+      for (let col = 0; col < 4; col += 1) {
+        for (let row = 0; row < 4; row += 1) {
+          let sum = 0;
+          for (let k = 0; k < 4; k += 1) sum += A[k * 4 + row] * B[col * 4 + k];
+          out[col * 4 + row] = sum;
+        }
+      }
+      return out;
+    };
+    const make3dCss = (d, tz, rxDeg, ryDeg) => {
+      const rx = (rxDeg * Math.PI) / 180;
+      const ry = (ryDeg * Math.PI) / 180;
+      const P = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, -1 / d, 0, 0, 0, 1];
+      const T = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, tz, 1];
+      const Rx = [1, 0, 0, 0, 0, Math.cos(rx), Math.sin(rx), 0, 0, -Math.sin(rx), Math.cos(rx), 0, 0, 0, 0, 1];
+      const Ry = [Math.cos(ry), 0, -Math.sin(ry), 0, 0, 1, 0, 0, Math.sin(ry), 0, Math.cos(ry), 0, 0, 0, 0, 1];
+      const M = mul4(mul4(P, T), mul4(Rx, Ry));
+      return { M, css: `matrix3d(${M.map((n) => n.toExponential(12)).join(', ')})` };
+    };
+
+    const originX = 500;
+    const originY = 300;
+    for (const [rx, ry, tz] of [
+      [7.5, 9.5, 8],
+      [-12, 15, 32],
+    ]) {
+      const { M, css } = make3dCss(1150, tz, rx, ry);
+      const plane = parseCssTransformPlane(css);
+      assert.ok(plane !== null, 'scientific-notation matrix3d should parse');
+      for (const u of [-320, -100, 0, 180, 320]) {
+        for (const v of [-140, -40, 0, 60, 140]) {
+          const xp = M[0] * u + M[4] * v + M[12];
+          const yp = M[1] * u + M[5] * v + M[13];
+          const wp = M[3] * u + M[7] * v + M[15];
+          const screenX = originX + xp / wp;
+          const screenY = originY + yp / wp;
+          const back = unprojectFloat3dPoint(screenX, screenY, originX, originY, plane);
+          assert.ok(back !== null);
+          assert.ok(Math.abs(back.x - (originX + u)) < 1e-6, `x mismatch for (${u},${v})`);
+          assert.ok(Math.abs(back.y - (originY + v)) < 1e-6, `y mismatch for (${u},${v})`);
+        }
+      }
+    }
+
+    // 奇异 / 摄像机背面点返回 null
+    assert.equal(
+      unprojectFloat3dPoint(100, 100, 0, 0, { m11: 0, m12: 0, m14: 0, m21: 0, m22: 0, m24: 0, m41: 0, m42: 0, m44: 1 }),
+      null,
+    );
+    assert.equal(
+      unprojectFloat3dPoint(100, 100, 0, 0, { m11: 1, m12: 0, m14: 0, m21: 0, m22: 1, m24: 0, m41: 0, m42: 0, m44: -1 }),
+      null,
+    );
+  });
+
+  await test('cm: installEditor3dCompat flattens measure, unprojects coords, guards nesting & cleans up', () => {
+    const { installEditor3dCompat } = mod.cm;
+    const prevGetComputedStyle = globalThis.window.getComputedStyle;
+    try {
+      let float3dActive = true;
+      const surfaceListeners = new Map();
+      const stage = {
+        style: { transform: '' },
+        offsetWidth: 720,
+        offsetHeight: 240,
+        getBoundingClientRect() {
+          return this.style.transform === 'none'
+            ? { left: 100, top: 80, width: 720, height: 240 }
+            : { left: 95, top: 75, width: 730, height: 250 };
+        },
+        closest(sel) {
+          if (sel === '.dci-float[data-float-3d="true"]') return float3dActive ? {} : null;
+          return null;
+        },
+      };
+      const surface = {
+        addEventListener(type, fn) {
+          if (!surfaceListeners.has(type)) surfaceListeners.set(type, new Set());
+          surfaceListeners.get(type).add(fn);
+        },
+        removeEventListener(type, fn) {
+          surfaceListeners.get(type)?.delete(fn);
+        },
+      };
+      const host = {
+        isConnected: true,
+        closest(sel) {
+          if (sel === '.dci-float-stage') return stage;
+          if (sel === '.dci-float .dci-surface') return surface;
+          return null;
+        },
+      };
+
+      // 纯 2x 缩放 matrix(2, 0, 0, 2, 0, 0)，中心 origin=(100+360, 80+120)=(460, 200)
+      let currentTransform = 'matrix(2, 0, 0, 2, 0, 0)';
+      let currentOrigin = '360px 120px';
+      globalThis.window.getComputedStyle = () => ({ transform: currentTransform, transformOrigin: currentOrigin });
+
+      let measureCount = 0;
+      let requestMeasureCount = 0;
+      const seenTransformsInMeasure = [];
+      const seenCoords = [];
+      const origMeasure = function () {
+        measureCount += 1;
+        seenTransformsInMeasure.push(stage.style.transform);
+      };
+      const origPosAtCoords = function (coords) {
+        seenCoords.push({ fn: 'posAtCoords', x: coords.x, y: coords.y, transform: stage.style.transform });
+        return 42;
+      };
+      const origPosAndSideAtCoords = function (coords) {
+        this.measure(false);
+        seenCoords.push({ fn: 'posAndSideAtCoords', x: coords.x, y: coords.y, transform: stage.style.transform });
+        return { pos: 42, assoc: 1 };
+      };
+      const origMoveVertically = function (start) {
+        seenTransformsInMeasure.push(`moveV:${stage.style.transform}`);
+        return start;
+      };
+      const origMoveToLineBoundary = function (start) {
+        // 内部会调 posAtCoords：因 flatDepth > 0，不应二次逆投影
+        this.posAtCoords({ x: 500, y: 240 });
+        return start;
+      };
+
+      const view = {
+        measure: origMeasure,
+        posAtCoords: origPosAtCoords,
+        posAndSideAtCoords: origPosAndSideAtCoords,
+        moveVertically: origMoveVertically,
+        moveToLineBoundary: origMoveToLineBoundary,
+        requestMeasure: () => {
+          requestMeasureCount += 1;
+        },
+      };
+
+      const dispose = installEditor3dCompat(view, host);
+
+      // 1) measure() 期间展平并在结束/抛错后恢复
+      view.measure();
+      assert.equal(measureCount, 1);
+      assert.equal(seenTransformsInMeasure[0], 'none');
+      assert.equal(stage.style.transform, '');
+
+      // 测异常恢复（重新安装一次以包裹会抛错的原方法）
+      dispose();
+      const throwingOrigMeasure = function () {
+        assert.equal(stage.style.transform, 'none');
+        throw new Error('boom');
+      };
+      const viewThrow = { ...view, measure: throwingOrigMeasure };
+      const disposeThrow = installEditor3dCompat(viewThrow, host);
+      assert.throws(() => viewThrow.measure(), /boom/);
+      assert.equal(stage.style.transform, '');
+      disposeThrow();
+
+      // 恢复正常实例测试
+      view.measure = origMeasure;
+      const dispose2 = installEditor3dCompat(view, host);
+
+      // 2) posAtCoords 与 posAndSideAtCoords 逆投影 + 嵌套 measure 不提前恢复
+      // origin=(460, 200), scale=2: screen=(560, 240) => flat=(460+50, 200+20)=(510, 220)
+      assert.equal(view.posAtCoords({ x: 560, y: 240 }), 42);
+      assert.deepEqual(seenCoords.at(-1), { fn: 'posAtCoords', x: 510, y: 220, transform: 'none' });
+      assert.equal(stage.style.transform, '');
+
+      assert.deepEqual(view.posAndSideAtCoords({ x: 560, y: 240 }), { pos: 42, assoc: 1 });
+      assert.deepEqual(seenCoords.at(-1), { fn: 'posAndSideAtCoords', x: 510, y: 220, transform: 'none' });
+      assert.equal(stage.style.transform, '');
+
+      // 3) moveVertically & moveToLineBoundary（内部 posAtCoords 不二次逆投影）
+      view.moveVertically('sel', true);
+      assert.equal(seenTransformsInMeasure.at(-1), 'moveV:none');
+      assert.equal(stage.style.transform, '');
+
+      view.moveToLineBoundary('sel', true);
+      assert.deepEqual(seenCoords.at(-1), { fn: 'posAtCoords', x: 500, y: 240, transform: 'none' });
+      assert.equal(stage.style.transform, '');
+
+      // 4) 非 3D 模式透传不碰 stage.style.transform
+      float3dActive = false;
+      stage.style.transform = 'untouched';
+      view.posAtCoords({ x: 560, y: 240 });
+      assert.deepEqual(seenCoords.at(-1), { fn: 'posAtCoords', x: 560, y: 240, transform: 'untouched' });
+      assert.equal(stage.style.transform, 'untouched');
+      float3dActive = true;
+      stage.style.transform = '';
+
+      // 5) dci-detach-pop animationend 触发 requestMeasure，其它动画名不触发
+      for (const fn of surfaceListeners.get('animationend') ?? []) {
+        fn({ animationName: 'other-anim' });
+        fn({ animationName: 'dci-detach-pop' });
+      }
+      assert.equal(requestMeasureCount, 1);
+
+      // 6) cleanup 卸载监听并还原原方法
+      dispose2();
+      assert.equal(surfaceListeners.get('animationend').size, 0);
+      assert.equal(view.measure, origMeasure);
+      assert.equal(view.posAtCoords, origPosAtCoords);
+      assert.equal(view.posAndSideAtCoords, origPosAndSideAtCoords);
+      assert.equal(view.moveVertically, origMoveVertically);
+      assert.equal(view.moveToLineBoundary, origMoveToLineBoundary);
+    } finally {
+      globalThis.window.getComputedStyle = prevGetComputedStyle;
+    }
+  });
+
 console.log(`\n== summary: ${passed} passed, ${failed} failed ==`);
 if (failed > 0) process.exitCode = 1;

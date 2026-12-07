@@ -44,6 +44,7 @@ import {
   rememberDetachedHost,
   takeDetachedHost,
   externalAnnotation,
+  installEditor3dCompat,
 } from '../cm';
 import { reportTrack, arbitrateForMenu, adjudicateSpace } from '../triggers';
 import { loadPrefs } from '../prefs';
@@ -510,6 +511,7 @@ export function EditorPane(props: EditorPaneProps): JSX.Element {
       parent: mount,
       root: shadow,
     });
+    const dispose3dCompat = installEditor3dCompat(view, host);
     if (reuseSnapshot && restored !== undefined) {
       view.scrollDOM.scrollTop = restored.scrollTop;
       // 复用快照时同步当前会话的锁定态（离开时可能是另一状态）。
@@ -581,6 +583,7 @@ export function EditorPane(props: EditorPaneProps): JSX.Element {
       if (props.editorCtlRef && props.editorCtlRef.current === ctl) props.editorCtlRef.current = null;
       if (viewRef.current === view) viewRef.current = null;
       leaveEditor(key);
+      dispose3dCompat();
       view.destroy();
       clearActiveEditorHooks(hooks);
     };

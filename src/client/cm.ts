@@ -13,6 +13,7 @@ import {
 import { Annotation, Compartment, EditorState, type Extension, type Text } from '@codemirror/state';
 import { loadPrefs, subscribePrefs } from './prefs';
 import { dragHasFiles } from './attachments';
+import { parseCssTransformPlane, parseTransformOrigin, unprojectFloat3dPoint } from './float3d';
 
 /**
  * ShadowRoot 内样式：把 CodeMirror DOM 与宿主 160+ 样式表和 `:has()` 祖先链彻底隔离。
@@ -437,4 +438,138 @@ export function takeDetachedHost(key: string): DetachedHostDraft | undefined {
   const value = detachedHosts.get(key);
   if (value !== undefined) detachedHosts.delete(key);
   return value;
+}
+
+// ---------- 3D 悬浮与脱出缩放兼容（行号测量 + 指针逆投影） ----------
+
+interface InternalEditorView extends EditorView {
+  measure?(flush?: boolean): void;
+}
+
+/**
+ * 3D 悬浮模式下为 CodeMirror 提供透视变换兼容：
+ * - `measure()` / `moveVertically()` / `moveToLineBoundary()` 期间瞬时展平 `.dci-float-stage`
+ *   的 CSS 3D 变换，保证 `scaleX/Y === 1` 与行高/行号槽对齐、上下键/行首尾移动不漂移；
+ * - `posAtCoords()` / `posAndSideAtCoords()` 先按实时 `matrix3d` 单应逆投影屏幕坐标，
+ *   再在展平几何上做精确命中，使点击、框选与拖放光标严格落在所见位置；
+ * - 监听 `.dci-surface` 的 `dci-detach-pop` 动画结束事件，补一次重测消除脱出动画末帧残留缩放。
+ */
+export function installEditor3dCompat(view: EditorView, host: HTMLElement): () => void {
+  const internalView = view as InternalEditorView;
+  const find3dStage = (): HTMLElement | null => {
+    if (!host.isConnected) return null;
+    const stage = host.closest<HTMLElement>('.dci-float-stage');
+    if (!stage) return null;
+    return stage.closest('.dci-float[data-float-3d="true"]') ? stage : null;
+  };
+
+  let flatDepth = 0;
+
+  const withFlatStage = <T>(fn: () => T): T => {
+    if (flatDepth > 0) return fn();
+    const stage = find3dStage();
+    if (!stage) return fn();
+    const prevTransform = stage.style.transform;
+    stage.style.transform = 'none';
+    flatDepth += 1;
+    try {
+      return fn();
+    } finally {
+      flatDepth -= 1;
+      stage.style.transform = prevTransform;
+    }
+  };
+
+  const withUnprojectedCoords = <T>(
+    coords: { x: number; y: number },
+    fn: (mapped: { x: number; y: number }) => T,
+  ): T => {
+    if (flatDepth > 0) return fn(coords);
+    const stage = find3dStage();
+    if (!stage) return fn(coords);
+    const computed = window.getComputedStyle(stage);
+    const plane = parseCssTransformPlane(computed.transform);
+    if (!plane) return fn(coords);
+    const originLocal = parseTransformOrigin(computed.transformOrigin, stage.offsetWidth, stage.offsetHeight);
+    const prevTransform = stage.style.transform;
+    stage.style.transform = 'none';
+    flatDepth += 1;
+    try {
+      const flatRect = stage.getBoundingClientRect();
+      const originX = flatRect.left + originLocal.x;
+      const originY = flatRect.top + originLocal.y;
+      const mapped = unprojectFloat3dPoint(coords.x, coords.y, originX, originY, plane) ?? coords;
+      return fn(mapped);
+    } finally {
+      flatDepth -= 1;
+      stage.style.transform = prevTransform;
+    }
+  };
+
+  const restorers: Array<() => void> = [];
+  const patchMethod = <K extends keyof InternalEditorView>(
+    key: K,
+    wrap: (orig: NonNullable<InternalEditorView[K]>) => InternalEditorView[K],
+  ): void => {
+    const orig = internalView[key];
+    if (typeof orig !== 'function') return;
+    const hadOwn = Object.prototype.hasOwnProperty.call(internalView, key);
+    internalView[key] = wrap(orig as NonNullable<InternalEditorView[K]>);
+    restorers.push(() => {
+      if (hadOwn) internalView[key] = orig;
+      else delete internalView[key];
+    });
+  };
+
+  patchMethod('measure', (origMeasure) => {
+    return function (this: InternalEditorView, flush?: boolean): void {
+      withFlatStage(() => origMeasure.call(this, flush));
+    };
+  });
+
+  patchMethod('posAtCoords', (origPosAtCoords) => {
+    return function (this: EditorView, coords: { x: number; y: number }, precise?: boolean) {
+      return withUnprojectedCoords(coords, (mapped) =>
+        (origPosAtCoords as (c: { x: number; y: number }, p?: boolean) => number | null).call(this, mapped, precise),
+      );
+    } as EditorView['posAtCoords'];
+  });
+
+  patchMethod('posAndSideAtCoords', (origPosAndSideAtCoords) => {
+    return function (this: EditorView, coords: { x: number; y: number }, precise?: boolean) {
+      return withUnprojectedCoords(coords, (mapped) =>
+        (
+          origPosAndSideAtCoords as (
+            c: { x: number; y: number },
+            p?: boolean,
+          ) => { pos: number; assoc: -1 | 1 } | null
+        ).call(this, mapped, precise),
+      );
+    } as EditorView['posAndSideAtCoords'];
+  });
+
+  patchMethod('moveVertically', (origMoveVertically) => {
+    return function (this: EditorView, start, forward, distance) {
+      return withFlatStage(() => origMoveVertically.call(this, start, forward, distance));
+    };
+  });
+
+  patchMethod('moveToLineBoundary', (origMoveToLineBoundary) => {
+    return function (this: EditorView, start, forward, includeWrap) {
+      return withFlatStage(() => origMoveToLineBoundary.call(this, start, forward, includeWrap));
+    };
+  });
+
+  const surface = host.closest<HTMLElement>('.dci-float .dci-surface');
+  const onAnimationEnd = (event: AnimationEvent): void => {
+    if (event.animationName === 'dci-detach-pop') {
+      view.requestMeasure();
+    }
+  };
+  surface?.addEventListener('animationend', onAnimationEnd, { passive: true });
+
+  return () => {
+    surface?.removeEventListener('animationend', onAnimationEnd);
+    for (let i = restorers.length - 1; i >= 0; i -= 1) restorers[i]();
+  };
 }
