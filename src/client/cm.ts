@@ -123,6 +123,7 @@ const editableCompartment = new Compartment();
 export interface EditorAppearanceOptions {
   lineNumbers: boolean;
   fontFamily: string;
+  fontSize?: number;
   placeholder: string;
 }
 
@@ -206,7 +207,7 @@ export function createEditorExtensions(options: EditorOptions): Extension[] {
     highlightActiveLine(),
     highlightActiveLineGutter(),
     lineNumbersCompartment.of(options.lineNumbers ? lineNumbers() : []),
-    themeCompartment.of(baseTheme(options.fontFamily)),
+    themeCompartment.of(baseTheme(options.fontFamily, options.fontSize)),
     placeholderCompartment.of(cmPlaceholder(options.placeholder)),
     editableCompartment.of(EditorView.editable.of(options.editable)),
     keymap.of([...historyKeymap, ...defaultKeymap, indentWithTab]),
@@ -228,7 +229,7 @@ export function applyEditorOptions(view: EditorView, options: EditorAppearanceOp
   view.dispatch({
     effects: [
       lineNumbersCompartment.reconfigure(options.lineNumbers ? lineNumbers() : []),
-      themeCompartment.reconfigure(baseTheme(options.fontFamily)),
+      themeCompartment.reconfigure(baseTheme(options.fontFamily, options.fontSize)),
       placeholderCompartment.reconfigure(cmPlaceholder(options.placeholder)),
     ],
   });
@@ -241,18 +242,27 @@ export function setEditorEditable(view: EditorView, editable: boolean): void {
   });
 }
 
-/** 偏好（行号/字体）热更新订阅：settings 与编辑器共用 prefs 缓存单源。 */
+/** 偏好（行号/字体/字号）热更新订阅：settings 与编辑器共用 prefs 缓存单源。 */
 export function subscribeEditorPrefs(view: EditorView, placeholder: string): () => void {
   let lastLineNumbers = loadPrefs().lineNumbers;
   let lastFontFamily = loadPrefs().fontFamily;
+  let lastFontSize = loadPrefs().fontSize;
   return subscribePrefs(() => {
     const prefs = loadPrefs();
-    if (prefs.lineNumbers === lastLineNumbers && prefs.fontFamily === lastFontFamily) return;
+    if (
+      prefs.lineNumbers === lastLineNumbers &&
+      prefs.fontFamily === lastFontFamily &&
+      prefs.fontSize === lastFontSize
+    ) {
+      return;
+    }
     lastLineNumbers = prefs.lineNumbers;
     lastFontFamily = prefs.fontFamily;
+    lastFontSize = prefs.fontSize;
     applyEditorOptions(view, {
       lineNumbers: prefs.lineNumbers,
       fontFamily: prefs.fontFamily,
+      fontSize: prefs.fontSize,
       placeholder,
     });
   });
@@ -271,10 +281,10 @@ const LITERAL_TEXT_STYLES = {
   fontFeatureSettings: '"liga" 0, "calt" 0',
 } as const;
 
-function baseTheme(fontFamily: string): Extension {
+function baseTheme(fontFamily: string, fontSize = 13): Extension {
   return EditorView.theme({
     '&': {
-      fontSize: '13px',
+      fontSize: `${fontSize}px`,
       height: '100%',
       minHeight: '0',
       flex: '1 1 auto',

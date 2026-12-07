@@ -73,6 +73,7 @@ export * as mdCode from './src/client/markdown/code.ts';
 export * as mdSanitize from './src/client/markdown/sanitize.ts';
 export * as attachments from './src/client/attachments.ts';
 export * as cm from './src/client/cm.ts';
+export * as fonts from './src/client/fonts.ts';
 export { EditorState } from '@codemirror/state';
 `;
 
@@ -768,6 +769,68 @@ console.log('== DSH-Codinput unit tests ==');
     assert.equal(findBusyEnterSource([codinputEntry, brokenEntry, officialBarEntry], [settingsEntry]), barObs);
     assert.equal(findBusyEnterSource([codinputEntry, brokenEntry], [settingsEntry]), settingsObs);
     assert.equal(findBusyEnterSource([codinputEntry, brokenEntry], []), null);
+  });
+
+  // ---------- 12. fonts & prefs font normalization ----------
+  await test('fonts: CSS font-family sanitization, stack builder, primary extractor & file naming', () => {
+    const {
+      DEFAULT_FONT_FALLBACK,
+      DEFAULT_FONT_FAMILY,
+      sanitizeFontInput,
+      splitFontStack,
+      formatFontFamilyName,
+      buildFontStack,
+      extractPrimaryFont,
+      deriveFontNameFromFile,
+    } = mod.fonts;
+
+    assert.equal(sanitizeFontInput('  Fira Code ; } <script> \n '), 'Fira Code script');
+    assert.equal(sanitizeFontInput('   ;;;  '), '');
+    assert.equal(sanitizeFontInput('A'.repeat(300)), '');
+
+    assert.deepEqual(splitFontStack(`'JetBrains Mono', "Fira Code", monospace`), [
+      `'JetBrains Mono'`,
+      `"Fira Code"`,
+      'monospace',
+    ]);
+
+    assert.equal(formatFontFamilyName('Fira Code'), `'Fira Code'`);
+    assert.equal(formatFontFamilyName('0xProto'), `'0xProto'`);
+    assert.equal(formatFontFamilyName('Iosevka'), 'Iosevka');
+    assert.equal(formatFontFamilyName('MONOSPACE'), 'monospace');
+    assert.equal(formatFontFamilyName('微软雅黑'), `'微软雅黑'`);
+
+    assert.equal(buildFontStack(''), DEFAULT_FONT_FAMILY);
+    assert.equal(buildFontStack('Fira Code'), `'Fira Code', ${DEFAULT_FONT_FALLBACK}`);
+    assert.equal(
+      buildFontStack('Fira Code, "LXGW WenKai Mono", monospace'),
+      `'Fira Code', 'LXGW WenKai Mono', monospace`,
+    );
+    assert.equal(
+      buildFontStack('Iosevka, iosevka, monospace, ui-monospace'),
+      'Iosevka, monospace, ui-monospace',
+    );
+    assert.ok(buildFontStack(`${'A'.repeat(240)}`).length <= 256);
+
+    assert.equal(extractPrimaryFont(DEFAULT_FONT_FAMILY), 'JetBrains Mono');
+    assert.equal(extractPrimaryFont(DEFAULT_FONT_FALLBACK), '');
+    assert.equal(extractPrimaryFont(`"Sarasa Mono SC", monospace`), 'Sarasa Mono SC');
+
+    assert.equal(deriveFontNameFromFile('C:\\fonts\\MapleMono-NF_CN-Regular.woff2'), 'MapleMono NF CN Regular');
+    assert.equal(deriveFontNameFromFile('0xProto.otf'), '0xProto');
+    assert.equal(deriveFontNameFromFile('.ttf'), 'Custom Font');
+  });
+
+  await test('prefs: fontSize defaults/clamping & fontFamily CSS injection sanitization', () => {
+    const { normalizePrefs, DEFAULT_PREFS, FONT_SIZE_MIN, FONT_SIZE_MAX } = mod.prefs;
+    assert.equal(DEFAULT_PREFS.fontSize, 13);
+    assert.equal(normalizePrefs({ fontSize: 5 }).fontSize, FONT_SIZE_MIN);
+    assert.equal(normalizePrefs({ fontSize: 99 }).fontSize, FONT_SIZE_MAX);
+    assert.equal(normalizePrefs({ fontSize: 15.6 }).fontSize, 16);
+    assert.equal(normalizePrefs({ fontSize: Number.NaN }).fontSize, 13);
+    assert.equal(normalizePrefs({ fontSize: '16' }).fontSize, 13);
+    assert.equal(normalizePrefs({ fontFamily: ';;;' }).fontFamily, DEFAULT_PREFS.fontFamily);
+    assert.equal(normalizePrefs({ fontFamily: 'Fira Code; color: red' }).fontFamily, 'Fira Code color: red');
   });
 
 console.log(`\n== summary: ${passed} passed, ${failed} failed ==`);

@@ -509,6 +509,71 @@ button.dci-attach-body { color: inherit; font: inherit; text-align: left; backgr
   height: 36px; color: var(--dsw-alias-label-primary, inherit); border: none; border-radius: 18px; outline: none;
   padding: 0 14px; font-size: 13px; min-width: 260px; max-width: 320px; }
 .dci-set-input:focus { outline: 2px solid var(--dsw-alias-border-l3, transparent); }
+.dci-visually-hidden { position: absolute; clip-path: inset(50%); overflow: hidden; width: 1px; height: 1px;
+  margin: -1px; padding: 0; border: 0; white-space: nowrap; }
+.dci-font-block { border-bottom: 0.5px solid var(--dsw-alias-border-l2, color-mix(in srgb, currentColor 10%, transparent));
+  padding-bottom: 16px; }
+.dci-font-block > .dci-set-row { border-bottom: none; padding-bottom: 10px; }
+.dci-font-controls { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.dci-font-trigger { max-width: 260px; gap: 8px; }
+.dci-font-triggerLabel { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.dci-font-dot { width: 7px; height: 7px; border-radius: 50%; flex: none;
+  background: var(--dsw-alias-state-success-primary, #2f9e6e); }
+.dci-font-dot[data-status="warn"] { background: var(--dsw-alias-state-warn-primary, #d9a400); }
+.dci-font-reset { width: 32px; height: 32px; padding: 0; border: none; border-radius: 50%; flex: none;
+  display: inline-grid; place-items: center; cursor: pointer;
+  background: var(--dsw-alias-bg-module-platform, color-mix(in srgb, currentColor 6%, transparent));
+  color: var(--dsw-alias-label-secondary, currentColor); }
+.dci-font-reset:hover { background: var(--dsw-alias-interactive-bg-hover, color-mix(in srgb, currentColor 10%, transparent));
+  color: var(--dsw-alias-label-primary, inherit); }
+.dci-font-reset:focus-visible, .dci-set-selector:focus-visible, .dci-set-stepBtn:focus-visible,
+.dci-set-stepVal:focus-visible, .dci-font-del:focus-visible, .dci-font-importBtn:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, #4c8dff));
+  outline-offset: 2px; }
+.dci-font-menuHead { padding: 4px 4px 6px; border-bottom: 0.5px solid var(--dsw-alias-border-l2, color-mix(in srgb, currentColor 12%, transparent));
+  flex: none; }
+.dci-font-search { box-sizing: border-box; width: 100%; height: 32px; padding: 0 10px; border: none; border-radius: 10px;
+  background: var(--dsw-alias-bg-module-platform, color-mix(in srgb, currentColor 8%, transparent));
+  color: var(--dsw-alias-label-primary, inherit); font-size: 13px; outline: none; }
+.dci-font-search::placeholder { color: var(--dsw-alias-label-tertiary, currentColor); }
+.dci-font-search:focus { box-shadow: inset 0 0 0 1.5px var(--dsw-alias-border-l3, color-mix(in srgb, currentColor 24%, transparent)); }
+.dci-font-groupLabel { padding: 8px 10px 4px; font-size: 11px; font-weight: 500; line-height: 16px;
+  color: var(--dsw-alias-label-tertiary, currentColor); user-select: none; }
+.dci-font-itemRow { display: flex; align-items: center; gap: 2px; }
+.dci-font-item { min-height: 36px; padding: 6px 10px; }
+.dci-font-badge { flex: none; padding: 1px 6px; border-radius: 999px; font-size: 11px; line-height: 16px;
+  background: color-mix(in srgb, currentColor 8%, transparent); color: var(--dsw-alias-label-secondary, currentColor); }
+.dci-font-del { flex: none; width: 28px; height: 28px; padding: 0; border: none; border-radius: 8px; cursor: pointer;
+  display: inline-grid; place-items: center; background: transparent; color: var(--dsw-alias-label-tertiary, currentColor); }
+.dci-font-del:hover { background: var(--dsw-alias-interactive-bg-hover, color-mix(in srgb, currentColor 10%, transparent));
+  color: var(--dsw-alias-state-error-primary, #e5484d); }
+.dci-font-menuFoot { padding: 6px 4px 2px; border-top: 0.5px solid var(--dsw-alias-border-l2, color-mix(in srgb, currentColor 12%, transparent));
+  display: flex; flex-direction: column; gap: 4px; flex: none; }
+.dci-font-importBtn { width: 100%; height: 34px; padding: 0 10px; border: none; border-radius: 10px; cursor: pointer;
+  background: transparent; color: var(--dsw-alias-state-business-primary, #4c8dff); font-size: 13px; font-weight: 500;
+  text-align: left; }
+.dci-font-importBtn:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover, color-mix(in srgb, currentColor 10%, transparent)); }
+.dci-font-importBtn:disabled { opacity: 0.5; cursor: progress; }
+.dci-font-err { padding: 2px 10px 4px; font-size: 11px; line-height: 16px; color: var(--dsw-alias-state-error-primary, #e5484d); }
+.dci-font-preview { padding: 10px 14px; border-radius: 12px;
+  border: 0.5px solid var(--dsw-alias-border-l2, color-mix(in srgb, currentColor 12%, transparent));
+  background: var(--dsw-alias-bg-module-platform, color-mix(in srgb, currentColor 4%, transparent));
+  display: flex; flex-direction: column; gap: 8px; }
+.dci-font-sample { line-height: 1.55; color: var(--dsw-alias-label-primary, inherit); overflow-wrap: anywhere; }
+.dci-font-meta { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 11px; line-height: 16px;
+  color: var(--dsw-alias-label-tertiary, currentColor); }
+.dci-font-status { flex: none; font-weight: 500; color: var(--dsw-alias-state-success-primary, #2f9e6e); }
+.dci-font-status[data-status="warn"] { color: var(--dsw-alias-state-warn-primary, #d9a400); }
+.dci-font-stack { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, monospace; opacity: 0.8; }
+.dci-set-stepper { display: inline-flex; align-items: center; height: 36px; border-radius: 18px; overflow: hidden;
+  background: var(--dsw-alias-bg-module-platform, color-mix(in srgb, currentColor 6%, transparent)); }
+.dci-set-stepBtn { width: 34px; height: 36px; border: none; background: transparent; color: var(--dsw-alias-label-primary, inherit);
+  font-size: 15px; line-height: 1; cursor: pointer; display: inline-grid; place-items: center; }
+.dci-set-stepBtn:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover, color-mix(in srgb, currentColor 10%, transparent)); }
+.dci-set-stepBtn:disabled { opacity: 0.35; cursor: not-allowed; }
+.dci-set-stepVal { min-width: 56px; height: 36px; padding: 0 6px; border: none; background: transparent;
+  color: var(--dsw-alias-label-primary, inherit); font-size: 13px; font-variant-numeric: tabular-nums; cursor: pointer; }
+.dci-set-stepVal:hover { background: var(--dsw-alias-interactive-bg-hover, color-mix(in srgb, currentColor 10%, transparent)); }
 /* 开关：官方 primitives Switch 逐值（Switch.module.css）。ON 轨道走
    --dsw-alias-brand-primary——该 token 自 0.2.0-rc.2 起浅色主题即近黑（#0f1115）、
    深色主题近白（#f9fafb），桌面 rc.3 同款；同 token 跟随宿主主题，就是官方样式的来源。 */

@@ -6,12 +6,29 @@
  */
 
 import { IconChevronDownOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { SlotRegisterOptions } from './host-types';
+import {
+  DEFAULT_FONT_FALLBACK,
+  FONT_PRESETS,
+  FONT_SIZE_DEFAULT,
+  FONT_SIZE_MAX,
+  FONT_SIZE_MIN,
+  buildFontStack,
+  extractPrimaryFont,
+  importCustomFontFile,
+  isCustomFontLoaded,
+  isFontAvailable,
+  querySystemFonts,
+  removeCustomFont,
+  supportsLocalFontPicker,
+  useCustomFonts,
+} from './fonts';
 import { DEFAULT_PREFS, savePrefs, usePrefs, type CodinputPrefs, type Hotkey } from './prefs';
 import { captureChatFlip } from './float-flip';
 import { comboFromEventLike, formatCombo, hotkeysConflict } from './hotkey';
 import { MenuSurface } from './components/MenuSurface';
+import { IconX } from './icons';
 import { t, useT } from './i18n';
 
 export const SETTINGS_SECTION_ID = 'codinput';
@@ -189,25 +206,404 @@ function Switch(props: { on: boolean; label: string; onToggle(): void }): JSX.El
   );
 }
 
+function CheckMark(): JSX.Element {
+  return (
+    <span className="dci-check" aria-hidden="true">
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+        <path d="M3 8.5 6.5 12 13 4.5" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    </span>
+  );
+}
+
+/** 编辑器字号步进器（11–24 px，点击数值恢复 13 px）。 */
+function FontSizeStepper(props: { value: number; onChange(size: number): void }): JSX.Element {
+  const { value, onChange } = props;
+  return (
+    <div className="dci-set-stepper" role="group" aria-label={t('set.fontSize')}>
+      <button
+        type="button"
+        className="dci-set-stepBtn"
+        disabled={value <= FONT_SIZE_MIN}
+        aria-label={t('set.fontSizeDec')}
+        onClick={() => onChange(Math.max(FONT_SIZE_MIN, value - 1))}
+      >
+        −
+      </button>
+      <button
+        type="button"
+        className="dci-set-stepVal"
+        title={t('set.fontSizeReset')}
+        aria-label={t('set.fontSizeReset')}
+        onClick={() => onChange(FONT_SIZE_DEFAULT)}
+      >
+        {value} px
+      </button>
+      <button
+        type="button"
+        className="dci-set-stepBtn"
+        disabled={value >= FONT_SIZE_MAX}
+        aria-label={t('set.fontSizeInc')}
+        onClick={() => onChange(Math.min(FONT_SIZE_MAX, value + 1))}
+      >
+        +
+      </button>
+    </div>
+  );
+}
+
+/** 字体选择器：预设（按本机已安装置顶）+ 搜索/任意 CSS 栈 + 本机扫描 + 本地字体文件导入。 */
+function FontPicker(props: {
+  value: string;
+  onChange(fontFamily: string): void;
+}): JSX.Element {
+  const { value, onChange } = props;
+  const customFonts = useCustomFonts();
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [systemFonts, setSystemFonts] = useState<readonly string[] | null>(null);
+  const [scanning, setScanning] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [feedbackError, setFeedbackError] = useState<string | null>(null);
+
+  const btnRef = useRef<HTMLButtonElement | null>(null);
+  const searchRef = useRef<HTMLInputElement | null>(null);
+  const fileRef = useRef<HTMLInputElement | null>(null);
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const [anchorRect, setAnchorRect] = useState<{ left: number; top: number; right: number; bottom: number } | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setFeedbackError(null);
+    const raf = requestAnimationFrame(() => searchRef.current?.focus());
+    return () => cancelAnimationFrame(raf);
+  }, [open]);
+
+  const primary = extractPrimaryFont(value);
+  const isDefault = value === DEFAULT_PREFS.fontFamily;
+  const isLocal = primary !== '' && isCustomFontLoaded(primary);
+  const available = primary === '' ? true : isFontAvailable(primary);
+  const triggerLabel = primary || t('set.fontSystemDefault');
+
+  const trimmedQuery = query.trim();
+  const qLower = trimmedQuery.toLowerCase();
+
+  const filteredCustom = useMemo(
+    () => customFonts.filter((item) => qLower === '' || item.name.toLowerCase().includes(qLower)),
+    [customFonts, qLower],
+  );
+
+  const sortedPresets = useMemo(() => {
+    const matched = FONT_PRESETS.filter((p) => {
+      if (qLower === '') return true;
+      const display = p.family === '' ? t('set.fontSystemDefault') : p.label;
+      return display.toLowerCase().includes(qLower) || p.family.toLowerCase().includes(qLower);
+    });
+    return matched
+      .map((preset, index) => ({
+        preset,
+        index,
+        installed: preset.family === '' ? false : isFontAvailable(preset.family),
+      }))
+      .sort((a, b) => {
+        if (a.preset.id === 'jetbrains-mono') return -1;
+        if (b.preset.id === 'jetbrains-mono') return 1;
+        if (a.installed !== b.installed) return a.installed ? -1 : 1;
+        return a.index - b.index;
+      });
+  }, [qLower, customFonts]);
+
+  const filteredSystem = useMemo(() => {
+    if (!systemFonts) return null;
+    const presetSet = new Set(FONT_PRESETS.map((p) => p.family.toLowerCase()).filter(Boolean));
+    const customSet = new Set(customFonts.map((c) => c.name.toLowerCase()));
+    return systemFonts.filter((name) => {
+      const lower = name.toLowerCase();
+      if (presetSet.has(lower) || customSet.has(lower)) return false;
+      return qLower === '' || lower.includes(qLower);
+    });
+  }, [systemFonts, customFonts, qLower]);
+
+  const exactMatchExists = useMemo(() => {
+    if (trimmedQuery === '') return true;
+    const lower = trimmedQuery.toLowerCase();
+    if (customFonts.some((c) => c.name.toLowerCase() === lower)) return true;
+    if (FONT_PRESETS.some((p) => p.family.toLowerCase() === lower || p.label.toLowerCase() === lower)) return true;
+    if (systemFonts?.some((s) => s.toLowerCase() === lower)) return true;
+    return false;
+  }, [trimmedQuery, customFonts, systemFonts]);
+
+  const applyFont = (rawInput: string): void => {
+    onChange(rawInput === '' ? DEFAULT_FONT_FALLBACK : buildFontStack(rawInput));
+    setOpen(false);
+    setQuery('');
+  };
+
+  const handleScan = async (): Promise<void> => {
+    if (scanning) return;
+    setScanning(true);
+    setFeedbackError(null);
+    const res = await querySystemFonts();
+    setScanning(false);
+    if (res.ok) {
+      setSystemFonts(res.fonts);
+    } else if (res.reason === 'denied') {
+      setFeedbackError(t('set.fontScanDenied'));
+    }
+  };
+
+  const handleImportChange = async (event: React.ChangeEvent<HTMLInputElement>): Promise<void> => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    setImporting(true);
+    setFeedbackError(null);
+    try {
+      const meta = await importCustomFontFile(file);
+      onChange(buildFontStack(meta.name));
+      setOpen(false);
+      setQuery('');
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      setFeedbackError(t('set.fontImportFailed', { reason }));
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const handleRemoveCustom = async (name: string): Promise<void> => {
+    await removeCustomFont(name);
+    if (primary.toLowerCase() === name.toLowerCase()) {
+      onChange(DEFAULT_PREFS.fontFamily);
+    }
+  };
+
+  return (
+    <div className="dci-font-controls">
+      <button
+        ref={btnRef}
+        type="button"
+        className="dci-set-selector dci-font-trigger"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={t('set.font')}
+        onClick={() => {
+          if (!open) {
+            const el = btnRef.current ?? null;
+            setAnchor(el);
+            setAnchorRect(el ? el.getBoundingClientRect() : null);
+          }
+          setOpen(!open);
+        }}
+      >
+        <span className="dci-font-dot" data-status={available ? 'ok' : 'warn'} aria-hidden="true" />
+        <span className="dci-font-triggerLabel" style={{ fontFamily: value }}>
+          {triggerLabel}
+        </span>
+        <IconChevronDownOutlineRegular size={14} />
+      </button>
+      {!isDefault ? (
+        <button
+          type="button"
+          className="dci-font-reset"
+          aria-label={t('set.fontReset')}
+          title={t('set.fontReset')}
+          onClick={() => onChange(DEFAULT_PREFS.fontFamily)}
+        >
+          <IconX size={14} />
+        </button>
+      ) : null}
+      {open && anchor ? (
+        <MenuSurface
+          anchor={anchor}
+          initialRect={anchorRect}
+          side="bottom"
+          alignEnd
+          onClose={() => setOpen(false)}
+          minWidth={320}
+          wrapViewport={false}
+        >
+          <div role="search" className="dci-font-menuHead">
+            <input
+              ref={searchRef}
+              type="search"
+              className="dci-font-search"
+              value={query}
+              placeholder={t('set.fontSearchPlaceholder')}
+              aria-label={t('set.fontSearchPlaceholder')}
+              autoCorrect="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && trimmedQuery !== '') {
+                  e.preventDefault();
+                  applyFont(trimmedQuery);
+                }
+              }}
+            />
+          </div>
+          <div className="dci-viewport">
+            {!exactMatchExists ? (
+              <button type="button" className="dci-item dci-font-item" onClick={() => applyFont(trimmedQuery)}>
+                <span className="dci-itemLabel">{t('set.fontUseCustom', { name: trimmedQuery })}</span>
+              </button>
+            ) : null}
+
+            {filteredCustom.length > 0 ? (
+              <>
+                <div className="dci-font-groupLabel">{t('set.fontGroupImported')}</div>
+                {filteredCustom.map((meta) => {
+                  const active = primary.toLowerCase() === meta.name.toLowerCase();
+                  return (
+                    <div key={meta.name} className="dci-font-itemRow">
+                      <button type="button" className="dci-item dci-font-item" onClick={() => applyFont(meta.name)}>
+                        <span className="dci-itemLabel" style={{ fontFamily: buildFontStack(meta.name) }}>
+                          {meta.name}
+                        </span>
+                        <span className="dci-font-badge">{t('set.fontLocalTag')}</span>
+                        {active ? <CheckMark /> : null}
+                      </button>
+                      <button
+                        type="button"
+                        className="dci-font-del"
+                        aria-label={t('set.fontRemove', { name: meta.name })}
+                        title={t('set.fontRemove', { name: meta.name })}
+                        onClick={() => void handleRemoveCustom(meta.name)}
+                      >
+                        <IconX size={13} />
+                      </button>
+                    </div>
+                  );
+                })}
+              </>
+            ) : null}
+
+            {sortedPresets.length > 0 ? (
+              <>
+                <div className="dci-font-groupLabel">{t('set.fontGroupPresets')}</div>
+                {sortedPresets.map(({ preset, installed }) => {
+                  const isSys = preset.family === '';
+                  const label = isSys ? t('set.fontSystemDefault') : preset.label;
+                  const stack = isSys ? DEFAULT_FONT_FALLBACK : buildFontStack(preset.family);
+                  const active = isSys ? primary === '' : primary.toLowerCase() === preset.family.toLowerCase();
+                  return (
+                    <button key={preset.id} type="button" className="dci-item dci-font-item" onClick={() => applyFont(preset.family)}>
+                      <span className="dci-itemLabel" style={{ fontFamily: stack }}>
+                        {label}
+                      </span>
+                      {!isSys && installed ? <span className="dci-font-badge">{t('set.fontInstalled')}</span> : null}
+                      {active ? <CheckMark /> : null}
+                    </button>
+                  );
+                })}
+              </>
+            ) : null}
+
+            {supportsLocalFontPicker() ? (
+              <>
+                <div className="dci-font-groupLabel">{t('set.fontGroupSystem')}</div>
+                {filteredSystem === null ? (
+                  <button
+                    type="button"
+                    className="dci-item dci-font-item"
+                    disabled={scanning}
+                    onClick={() => void handleScan()}
+                  >
+                    <span className="dci-itemLabel">{scanning ? t('set.fontScanning') : t('set.fontScan')}</span>
+                  </button>
+                ) : (
+                  filteredSystem.map((name) => {
+                    const active = primary.toLowerCase() === name.toLowerCase();
+                    return (
+                      <button key={name} type="button" className="dci-item dci-font-item" onClick={() => applyFont(name)}>
+                        <span className="dci-itemLabel" style={{ fontFamily: buildFontStack(name) }}>
+                          {name}
+                        </span>
+                        {active ? <CheckMark /> : null}
+                      </button>
+                    );
+                  })
+                )}
+              </>
+            ) : null}
+          </div>
+          <div className="dci-font-menuFoot">
+            <input
+              ref={fileRef}
+              type="file"
+              accept=".woff2,.ttf,.otf"
+              className="dci-visually-hidden"
+              onChange={(e) => void handleImportChange(e)}
+            />
+            <button
+              type="button"
+              className="dci-font-importBtn"
+              disabled={importing}
+              onClick={() => fileRef.current?.click()}
+            >
+              {t('set.fontImport')}
+            </button>
+            {feedbackError ? (
+              <div className="dci-font-err" role="status" aria-live="polite">
+                {feedbackError}
+              </div>
+            ) : null}
+          </div>
+        </MenuSurface>
+      ) : null}
+    </div>
+  );
+}
+
+function FontLivePreview(props: { fontFamily: string; fontSize: number }): JSX.Element {
+  const { fontFamily, fontSize } = props;
+  useCustomFonts();
+  const primary = extractPrimaryFont(fontFamily);
+  const isLocal = primary !== '' && isCustomFontLoaded(primary);
+  const available = primary === '' ? true : isFontAvailable(primary);
+
+  const statusText =
+    primary === ''
+      ? `✓ ${t('set.fontStatusSystem')}`
+      : isLocal
+        ? `✓ ${t('set.fontStatusLocal', { name: primary })}`
+        : available
+          ? `✓ ${t('set.fontStatusLoaded', { name: primary })}`
+          : `⚠ ${t('set.fontStatusFallback', { name: primary })}`;
+
+  return (
+    <div className="dci-font-preview">
+      <div
+        className="dci-font-sample"
+        style={{
+          fontFamily,
+          fontSize: `${fontSize}px`,
+          fontVariantLigatures: 'none',
+          fontFeatureSettings: '"liga" 0, "calt" 0',
+        }}
+      >
+        <div>const fn = (a, b) =&gt; a !== b &amp;&amp; a &gt;= 0; // 0O 1lI</div>
+        <div>你好世界，Codinput 实时预览 · 1234567890</div>
+      </div>
+      <div className="dci-font-meta">
+        <span className="dci-font-status" data-status={available ? 'ok' : 'warn'}>
+          {statusText}
+        </span>
+        <span className="dci-font-stack" title={fontFamily}>
+          {fontFamily}
+        </span>
+      </div>
+    </div>
+  );
+}
+
 export function CodinputSettingsSection(): JSX.Element {
   const prefs = usePrefs();
   useT();
-  // 字体输入框用本地草稿态：允许自由清空与编辑，失焦/回车再提交；
-  // 留空提交即恢复默认字体（旧版 onChange 直写会在清空瞬间把默认串填回来）。
-  const [fontDraft, setFontDraft] = useState<string>(prefs.fontFamily);
-  useEffect(() => {
-    setFontDraft(prefs.fontFamily);
-  }, [prefs.fontFamily]);
 
   const update = (patch: Partial<CodinputPrefs>): void => {
     savePrefs(patch);
-  };
-
-  const commitFont = (): void => {
-    const trimmed = fontDraft.trim();
-    const target = trimmed === '' ? DEFAULT_PREFS.fontFamily : trimmed;
-    const saved = savePrefs({ fontFamily: target });
-    setFontDraft(saved.fontFamily);
   };
 
   return (
@@ -235,25 +631,17 @@ export function CodinputSettingsSection(): JSX.Element {
       <Row title={t('set.float3d')} desc={t('set.float3dDesc')}>
         <Switch on={prefs.float3d} label={t('set.float3d')} onToggle={() => update({ float3d: !prefs.float3d })} />
       </Row>
-      <Row title={t('set.font')} desc={t('set.fontDesc')}>
-        <input
-          type="text"
-          className="dci-set-input"
-          value={fontDraft}
-          placeholder={DEFAULT_PREFS.fontFamily}
-          spellCheck={false}
-          aria-label={t('set.font')}
-          onChange={(e) => setFontDraft(e.target.value)}
-          onBlur={commitFont}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') {
-              e.currentTarget.blur();
-            } else if (e.key === 'Escape') {
-              setFontDraft(prefs.fontFamily);
-              e.currentTarget.blur();
-            }
-          }}
-        />
+      <div className="dci-font-block">
+        <Row title={t('set.font')} desc={t('set.fontDesc')}>
+          <FontPicker
+            value={prefs.fontFamily}
+            onChange={(fontFamily) => update({ fontFamily })}
+          />
+        </Row>
+        <FontLivePreview fontFamily={prefs.fontFamily} fontSize={prefs.fontSize} />
+      </div>
+      <Row title={t('set.fontSize')} desc={t('set.fontSizeDesc')}>
+        <FontSizeStepper value={prefs.fontSize} onChange={(fontSize) => update({ fontSize })} />
       </Row>
       <Row title={t('set.sendKey')} desc={t('set.sendKeyDesc')}>
         <HotkeyRecorder

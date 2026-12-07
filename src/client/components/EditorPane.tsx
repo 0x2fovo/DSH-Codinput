@@ -501,6 +501,7 @@ export function EditorPane(props: EditorPaneProps): JSX.Element {
               createEditorExtensions({
                 lineNumbers: prefs.lineNumbers,
                 fontFamily: prefs.fontFamily,
+                fontSize: prefs.fontSize,
                 placeholder,
                 editable: !locked,
               }),
@@ -671,7 +672,7 @@ export function EditorPane(props: EditorPaneProps): JSX.Element {
   );
 }
 
-function currentOptions(placeholder: string): { lineNumbers: boolean; fontFamily: string; placeholder: string } {
+function currentOptions(placeholder: string): { lineNumbers: boolean; fontFamily: string; fontSize: number; placeholder: string } {
   const prefs = loadPrefs();
-  return { lineNumbers: prefs.lineNumbers, fontFamily: prefs.fontFamily, placeholder };
+  return { lineNumbers: prefs.lineNumbers, fontFamily: prefs.fontFamily, fontSize: prefs.fontSize, placeholder };
 }

@@ -1,7 +1,17 @@
 /** 偏好存储：localStorage 持久化 + 内存快照缓存（热路径零 JSON 解析、跨标签页同步）。 */
 
 import { useCallback, useSyncExternalStore } from 'react';
+import {
+  DEFAULT_FONT_FAMILY,
+  FONT_FAMILY_MAX,
+  FONT_SIZE_DEFAULT,
+  FONT_SIZE_MAX,
+  FONT_SIZE_MIN,
+  sanitizeFontInput,
+} from './fonts';
 import { hotkeysConflict, isValidHotkey, normalizeHotkey } from './hotkey';
+
+export { FONT_SIZE_MAX, FONT_SIZE_MIN };
 
 /** 快捷键组合：规范化串（如 "mod+enter"、"ctrl+shift+k"），见 hotkey.ts。 */
 export type Hotkey = string;
@@ -33,6 +43,8 @@ export interface CodinputPrefs {
   markdownMono: boolean;
   /** 编辑器字体（默认 JetBrains Mono）。 */
   fontFamily: string;
+  /** 编辑器字号（px，11–24，默认 13）。 */
+  fontSize: number;
   /** 发送快捷键（任意组合，默认 Cmd/Ctrl+Enter）。 */
   sendHotkey: Hotkey;
   /** 换行快捷键（任意组合，默认 Enter；不得与发送快捷键相同）。 */
@@ -60,7 +72,8 @@ export const DEFAULT_PREFS: Readonly<CodinputPrefs> = Object.freeze({
   userMarkdown: true,
   lineNumbers: true,
   markdownMono: true,
-  fontFamily: "'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+  fontFamily: DEFAULT_FONT_FAMILY,
+  fontSize: FONT_SIZE_DEFAULT,
   sendHotkey: 'mod+enter',
   lineBreakHotkey: 'enter',
   defaultEdit: true,
@@ -101,7 +114,6 @@ const FLOAT_W_MIN = 360;
 const FLOAT_H_MIN = 140;
 const FLOAT_SIZE_MAX = 10000;
 const FLOAT_POS_MAX = 100000;
-const FONT_FAMILY_MAX = 256;
 
 const listeners = new Set<() => void>();
 /** 内存缓存快照：引用在变更之间稳定，直接作 useSyncExternalStore 的快照源。 */
@@ -162,8 +174,11 @@ export function normalizePrefs(input: unknown): CodinputPrefs {
   prefs.lineNumbers = readBoolean(raw['lineNumbers'], DEFAULT_PREFS.lineNumbers);
   // markdownMono 新字段：老用户存储里没有该键 → 合并式读取自动落到默认 true（v3 不升键）。
   prefs.markdownMono = readBoolean(raw['markdownMono'], DEFAULT_PREFS.markdownMono);
-  const fontFamily = typeof raw['fontFamily'] === 'string' ? raw['fontFamily'].trim() : '';
-  if (fontFamily.length > 0 && fontFamily.length <= FONT_FAMILY_MAX) prefs.fontFamily = fontFamily;
+  const cleanedFont = typeof raw['fontFamily'] === 'string' ? sanitizeFontInput(raw['fontFamily']) : '';
+  if (cleanedFont.length > 0 && cleanedFont.length <= FONT_FAMILY_MAX) prefs.fontFamily = cleanedFont;
+  if (typeof raw['fontSize'] === 'number' && Number.isFinite(raw['fontSize'])) {
+    prefs.fontSize = Math.min(FONT_SIZE_MAX, Math.max(FONT_SIZE_MIN, Math.round(raw['fontSize'])));
+  }
 
   prefs.sendHotkey = readHotkey(raw['sendHotkey'], DEFAULT_PREFS.sendHotkey);
   prefs.lineBreakHotkey = readHotkey(raw['lineBreakHotkey'], DEFAULT_PREFS.lineBreakHotkey);

@@ -17,7 +17,7 @@
  */
 export const markdownStyles = `
 /* ===== A. 预览面板排版（迁自 styles.ts，视觉逐条保持） ===== */
-.dci-preview { flex: 1 1 100%; min-width: 0; box-sizing: border-box; overflow: auto; padding: 8px 14px 10px; font-size: 13px; line-height: 1.65; }
+.dci-preview { flex: 1 1 100%; min-width: 0; box-sizing: border-box; overflow: auto; padding: 8px 14px 10px; font-size: var(--dci-font-size, 13px); line-height: 1.65; }
 .dci-preview h1, .dci-preview h2, .dci-preview h3, .dci-preview h4 { margin: 0.7em 0 0.35em; line-height: 1.3; }
 .dci-preview h1 { font-size: 1.35em; } .dci-preview h2 { font-size: 1.2em; } .dci-preview h3 { font-size: 1.08em; }
 .dci-preview p { margin: 0.45em 0; } .dci-preview ul, .dci-preview ol { margin: 0.45em 0; padding-left: 1.5em; }
@@ -44,7 +44,7 @@ export const markdownStyles = `
    - 代码块/嵌入块保持代码字体并复位为默认连字设置（用户取舍：代码块不动）；
      行内代码按用户要求也显示连字箭头（见下方 preview/umsg 两条规则）。 */
 .dci-md[data-mono='true'] {
-  font-family: 'JetBrains Mono', var(--ds-font-family-code, ui-monospace, monospace);
+  font-family: var(--dci-font-family, 'JetBrains Mono', var(--ds-font-family-code, ui-monospace, monospace));
   font-variant-ligatures: normal;
   font-feature-settings: 'calt' 1, 'liga' 1;
 }
@@ -60,7 +60,7 @@ export const markdownStyles = `
    不命中本规则，预览行内代码恢复 0.6 的阅读字体继承行为。代码块不在此列（不动）。 */
 .dci-preview .dci-md[data-mono='true'] :not(pre) > code,
 .dci-umsg-md[data-mono='true'] :not(pre) > code {
-  font-family: 'JetBrains Mono', var(--ds-font-family-code, ui-monospace, monospace);
+  font-family: var(--dci-font-family, 'JetBrains Mono', var(--ds-font-family-code, ui-monospace, monospace));
   font-variant-ligatures: normal;
   font-feature-settings: 'calt' 1, 'liga' 1;
 }
@@ -71,7 +71,7 @@ export const markdownStyles = `
    规则不受影响（行内代码/代码块未命中本选择器）。 */
 .dci-umsg-md[data-mono='true'] :is(h1, h2, h3, h4, h5, h6),
 .dci-umsg-md[data-mono='true'] .dci-umsg-tscroll :is(th, td) {
-  font-family: 'JetBrains Mono', var(--ds-font-family-code, ui-monospace, monospace);
+  font-family: var(--dci-font-family, 'JetBrains Mono', var(--ds-font-family-code, ui-monospace, monospace));
   font-variant-ligatures: normal;
   font-feature-settings: 'calt' 1, 'liga' 1;
 }

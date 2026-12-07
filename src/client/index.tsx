@@ -21,6 +21,7 @@ import { setTakeoverActive, stopSeatAudit } from './seats';
 import { injectStyles } from './styles';
 import { diagError, diagWindow, runGuarded } from './diag';
 import { loadPrefs, subscribePrefs } from './prefs';
+import { clearFontCssVars, disposeCustomFonts, hydrateCustomFonts, syncFontCssVars } from './fonts';
 import { isAnySidebarInputCarried, subscribeSidebarInput } from './sideinput';
 import { barRegistration, CodinputBar } from './components/CodinputBar';
 import { registerHeavyMarkdown } from './markdown/heavy';
@@ -91,6 +92,22 @@ export function apply(ctx: ClientContext): void {
   installServices(ctx);
   // 未镜像座位的审计订阅随插件生命周期回收（热更新/卸载不残留监听）。
   ctx.effect(() => () => stopSeatAudit(), 'dsh-codinput: seat audit');
+
+  // ---- 字体 CSS 变量同步 & 本地导入字体恢复（随插件生命周期回收） ----
+  runGuarded('fonts.sync', () => {
+    const sync = (): void => syncFontCssVars(loadPrefs());
+    sync();
+    void hydrateCustomFonts();
+    const offPrefs = subscribePrefs(sync);
+    ctx.effect(
+      () => () => {
+        offPrefs();
+        clearFontCssVars();
+        disposeCustomFonts();
+      },
+      'dsh-codinput: font lifecycle',
+    );
+  });
 
   // ---- Markdown 扩展渲染 heavy 扩展：代码高亮 / KaTeX / Mermaid（全内置离线）----
   runGuarded('md.heavy', () => {
