@@ -2,6 +2,28 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.6.4] — 2026-12-09（自定义字体与字号配置升级，并修复 3D 悬浮行号错位与点击偏移）
+
+### 新增
+
+- **自定义字体与字号配置升级（`src/client/fonts.ts`、`settings.tsx`、`prefs.ts`）**：
+  - 新增 `src/client/fonts.ts` 字体引擎：提供 CSS `font-family` 安全清洗（`sanitizeFontInput`）、带引号转义与去重自动补全的回退栈构建（`buildFontStack`）、16 项编程/中文等宽预设（`FONT_PRESETS`）、基于离屏 `<canvas>` 的零权限字体可用性检测（`isFontAvailable`）、Local Font Access API 本机系统字体扫描（`querySystemFonts`）、本地 `.woff2` / `.ttf` / `.otf` 字体文件导入（上限 16 MiB，IndexedDB `dsh-codinput-fonts` 持久化并在卸载时经 `disposeCustomFonts` 干净注销），以及全局 CSS 变量 `--dci-font-family` / `--dci-font-size` 实时同步。
+  - `prefs.ts` 新增 `fontSize` 偏好（默认 `13` px，区间夹取 `11–24` px），并用 `sanitizeFontInput` 对 `fontFamily` 做归一化清洗；`cm.ts`、`EditorPane.tsx` 与 `markdown/styles.ts` 支持动态热更新编辑器字号/字体，并通过 `--dci-font-family` 同步 Markdown 等宽字体。
+  - 设置面板新增对齐官方 `MenuSurface` 的 `FontPicker`（按本机已安装置顶、实时搜索/任意字体栈输入、本机字体扫描、本地导入/移除与一键恢复默认）、`FontLivePreview`（等宽代码与中文混排实时预览卡，展示生效/回退状态与解析后的 CSS 栈）及 `FontSizeStepper`（`11–24` px 步进器，点击数值恢复 `13` px），同步补齐中英文 i18n 文案。
+
+### 修复
+
+- **修复 3D 悬浮模式下行号错位与点击/选区光标偏移**：
+  - 根因：3D 悬浮模式为 `.dci-float[data-float-3d="true"] .dci-float-stage` 施加了 `perspective(1150px) translate3d(...) rotateX(...) rotateY(...)` 透视旋转，导致宽行轴对齐 `getBoundingClientRect().height` 膨胀、`.cm-gutterElement` 高度被撑大错位，且 `posAtCoords` / `posAndSideAtCoords` / `moveVertically` / `moveToLineBoundary` 在倾斜坐标系下命中失准；此外普通模式脱出悬浮时的 `dci-detach-pop` 缩放动画也会在首帧测量时残留轻微缩放。
+  - 修复：在 `src/client/float3d.ts` 新增纯计算的 `PlaneHomography`、`parseCssTransformPlane`、`parseTransformOrigin` 与 `unprojectFloat3dPoint`，将实时 `matrix` / `matrix3d` 透视变换在 `z = 0` 平面上精确逆投影回未变换坐标；在 `src/client/cm.ts` 新增 `installEditor3dCompat(view, host)`（经由 Light DOM `host` 跨越 ShadowRoot 边界定位 3D 舞台，含 `flatDepth` 重入保护），在 `measure` / `moveVertically` / `moveToLineBoundary` 期间瞬时展平变换、在 `posAtCoords` / `posAndSideAtCoords` 前逆投影屏幕坐标，并监听 `dci-detach-pop` `animationend` 触发 `view.requestMeasure()`；在 `EditorPane.tsx` 挂载与卸载生命周期内接入与清理。
+
+### 质量与验证
+
+- `scripts/test-unit.mjs` 扩充至 **20/20** 组零依赖单元测试（新增 `fonts` 工具函数、`prefs` 字号夹取与 CSS 注入清洗、`float3d` 透视逆投影与 `cm.installEditor3dCompat` 两组用例）。
+- `npm run prepublishOnly`（`check:popup` + `npm test` 20/20 + `npm run build` + `tsc --noEmit`）全过。
+- 无头 Edge CDP 3D 透视实测（`perspective(1150px) translate3d(0,0,8px) rotateX(7.5deg) rotateY(9.5deg)`，含 10 行文本、自动折行与空行）：`view.scaleX === 1` / `scaleY === 1`、10 个行号槽与对应行误差 `< 0.5px`、1–10 行 3D 屏幕坐标点击 10/10 精确命中、行内左右列点击与第 2–9 行拖拽框选全部通过。
+- `lib/client.js`：`3,571,022 B`（gzip `1,164,846 B` / brotli `964,085 B`），md5 `309c649fb6f8b4addc00e456b1bf097a`，sha256 `b67afc3c8a18d1b3716c682405d01d80ace6e2131325b62ef0acb75693f4f122`。
+
 ## [0.6.3] — 2026-11-29（普通模式最小高度对齐官方输入框并支持双击顶边恢复自动高度）
 
 ### 修复
