@@ -5,6 +5,13 @@ on:
     branches: ['**']
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -13,7 +20,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
           cache: npm
 
       - name: Install
@@ -22,14 +29,18 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+      - name: Contract check
+        run: npm run check:popup
+
       - name: Unit tests
         run: npm test
 
       - name: Build (release bundle)
         run: npm run build
 
-      - name: 产物自检（bundle 非空且无内联 sourcemap）
+      - name: 产物自检（入口语法 + bundle 非空且无内联 sourcemap）
         run: |
+          node --check lib/index.js
           test -s lib/client.js
           head -c 200 lib/client.js | grep -q '__ModuleLoader__.load'
           if grep -q 'sourceMappingURL=data:application/json' lib/client.js; then

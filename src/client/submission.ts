@@ -50,10 +50,7 @@ function extractBusyEnterObservable(entry: unknown): HostObservable<unknown> | n
   return null;
 }
 
-export function findBusyEnterSource(
-  barEntries: readonly unknown[],
-  settingsEntries: readonly unknown[] = [],
-): HostObservable<unknown> | null {
+export function findBusyEnterInBarEntries(barEntries: readonly unknown[]): HostObservable<unknown> | null {
   const candidates: SlotEntryLike[] = [];
   for (const raw of barEntries) {
     const entry = raw as SlotEntryLike | null | undefined;
@@ -71,6 +68,10 @@ export function findBusyEnterSource(
     const obs = extractBusyEnterObservable(entry);
     if (obs) return obs;
   }
+  return null;
+}
+
+export function findBusyEnterInSettingsEntries(settingsEntries: readonly unknown[]): HostObservable<unknown> | null {
   // 退路：官方设置条目 settings.general.item (id: 'composer-enter') 同样暴露 hooks.busyEnter。
   for (const raw of settingsEntries) {
     const entry = raw as SlotEntryLike | null | undefined;
@@ -81,10 +82,19 @@ export function findBusyEnterSource(
   return null;
 }
 
+export function findBusyEnterSource(
+  barEntries: readonly unknown[],
+  settingsEntries: readonly unknown[] = [],
+): HostObservable<unknown> | null {
+  return findBusyEnterInBarEntries(barEntries) ?? findBusyEnterInSettingsEntries(settingsEntries);
+}
+
 export function useBusyEnterBehavior(): BusyEnterBehavior {
   const barEntries = useSlotEntries('conversation.composer.bar');
   const settingsEntries = useSlotEntries('settings.general.item');
-  const source = useMemo(() => findBusyEnterSource(barEntries, settingsEntries), [barEntries, settingsEntries]);
+  const barSource = useMemo(() => findBusyEnterInBarEntries(barEntries), [barEntries]);
+  const settingsSource = useMemo(() => findBusyEnterInSettingsEntries(settingsEntries), [settingsEntries]);
+  const source = barSource ?? settingsSource;
 
   const subscribe = useCallback(
     (fn: () => void) => {

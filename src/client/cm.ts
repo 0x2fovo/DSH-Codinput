@@ -10,7 +10,7 @@ import {
   EditorView,
   keymap,
 } from '@codemirror/view';
-import { Annotation, Compartment, EditorState, type Extension, type Text } from '@codemirror/state';
+import { Annotation, Compartment, EditorState, type Extension, type StateEffect, type Text } from '@codemirror/state';
 import { loadPrefs, subscribePrefs } from './prefs';
 import { dragHasFiles } from './attachments';
 import { parseCssTransformPlane, parseTransformOrigin, unprojectFloat3dPoint } from './float3d';
@@ -85,19 +85,43 @@ export interface EditorShadowMount {
   readonly posEl: HTMLDivElement;
 }
 
+let sharedShadowSheet: CSSStyleSheet | null | undefined = undefined;
+
+function getSharedShadowSheet(): CSSStyleSheet | null {
+  if (sharedShadowSheet !== undefined) return sharedShadowSheet;
+  try {
+    if (typeof CSSStyleSheet === 'function' && 'replaceSync' in CSSStyleSheet.prototype) {
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync(EDITOR_SHADOW_CSS);
+      sharedShadowSheet = sheet;
+      return sheet;
+    }
+  } catch {
+    /* 构造样式表不可用或被 CSP 阻断：回退内联 <style> */
+  }
+  sharedShadowSheet = null;
+  return null;
+}
+
 /** 为 `.dci-cm-host` 一次性挂载（或复用）open ShadowRoot 及其编辑器挂点与行列指示器。 */
 export function ensureEditorShadow(host: HTMLDivElement): EditorShadowMount {
   let shadow = host.shadowRoot;
   if (!shadow) {
     shadow = host.attachShadow({ mode: 'open' });
-    const style = document.createElement('style');
-    style.textContent = EDITOR_SHADOW_CSS;
+    const sheet = getSharedShadowSheet();
     const mount = document.createElement('div');
     mount.className = 'dci-cm-mount';
     const posEl = document.createElement('div');
     posEl.className = 'dci-pos';
     posEl.textContent = '1, 1';
-    shadow.append(style, mount, posEl);
+    if (sheet && 'adoptedStyleSheets' in shadow) {
+      shadow.adoptedStyleSheets = [...shadow.adoptedStyleSheets, sheet];
+      shadow.append(mount, posEl);
+    } else {
+      const style = document.createElement('style');
+      style.textContent = EDITOR_SHADOW_CSS;
+      shadow.append(style, mount, posEl);
+    }
     return { shadow, mount, posEl };
   }
   let mount = shadow.querySelector<HTMLDivElement>('.dci-cm-mount');
@@ -149,27 +173,24 @@ export interface EditorHooks {
 }
 
 /**
- * 当前挂载编辑器的逻辑回调。扩展里**不闭包捕获** hooks，而是每次调用现取
- * 这个槽——因为跨形态切换会复用（见 takeEditorSnapshot）上一次的 EditorState，
- * 而它的扩展是那时创建的：若闭包捕获旧实例，恢复后就还在调用早已卸载的
- * 组件的 props（读旧 actions/旧 keyboard snapshot）。同一时刻只有一个编辑面
- * （三态单实例），模块级单槽足够且不会串台。
+ * 每个 EditorView 实例绑定的逻辑回调（WeakMap 按视图实例隔离）。
+ *
+ * 扩展里**不闭包捕获** hooks，而是通过视图实例现取：
+ * 1. 跨形态切换会复用 `EditorState`（见 `takeEditorSnapshot`），复用旧 state
+ *    的扩展依然能调到当前新挂载的 `EditorView` 对应的 hooks；
+ * 2. 支持同页同时挂载多个编辑器实例（如 `occurrence: 'main' | 'embedded'`），
+ *    互不覆盖、互不串台；视图销毁后 WeakMap 自动释放引用。
  */
-let activeHooks: EditorHooks | null = null;
+const hooksByView = new WeakMap<EditorView, EditorHooks>();
 
 /** 挂载时绑定（EditorPane 的 effect 负责）。 */
-export function setActiveEditorHooks(hooks: EditorHooks | null): void {
-  activeHooks = hooks;
+export function setEditorHooks(view: EditorView, hooks: EditorHooks): void {
+  hooksByView.set(view, hooks);
 }
 
-/**
- * 卸载时清空——但只清自己装的那一份。侧栏承载的切换不是原子的：侧栏 body
- * 常常先挂载（新实例装上 hooks），主输入面在下一拍才卸载（旧实例清空），无
- * 条件清空会把新实例的 hooks 摘掉，于是侧栏里打字不落草稿、行列指示不动、
- * 发送手势失效。按实例身份判断即可。
- */
-export function clearActiveEditorHooks(hooks: EditorHooks): void {
-  if (activeHooks === hooks) activeHooks = null;
+/** 卸载时按实例身份清理，避免误清其他或后挂载视图的回调。 */
+export function clearEditorHooks(view: EditorView, hooks: EditorHooks): void {
+  if (hooksByView.get(view) === hooks) hooksByView.delete(view);
 }
 
 export function createEditorExtensions(options: EditorOptions): Extension[] {
@@ -177,26 +198,25 @@ export function createEditorExtensions(options: EditorOptions): Extension[] {
     EditorView.domEventHandlers({
       // 文件归附件入口处理；阻止 CM 默认异步 readAsText 入正文，但保留冒泡给官方 document 监听。
       drop: (event) => dragHasFiles(event.dataTransfer),
-      keydown: (event, view) => activeHooks?.onKeydown(view, event) ?? false,
+      keydown: (event, view) => hooksByView.get(view)?.onKeydown(view, event) ?? false,
       keyup: (event, view) => {
-        activeHooks?.onKeyup?.(view, event);
+        hooksByView.get(view)?.onKeyup?.(view, event);
         return false;
       },
-      compositionstart: () => {
-        activeHooks?.onCompositionChange(true);
+      compositionstart: (_event, view) => {
+        hooksByView.get(view)?.onCompositionChange(true);
         return false;
       },
-      compositionend: () => {
-        // compositionend 落在 DOM 变更之后；延一帧避免选词回车误入 send 分支。
-        setTimeout(() => activeHooks?.onCompositionChange(false), 0);
+      compositionend: (_event, view) => {
+        hooksByView.get(view)?.onCompositionChange(false);
         return false;
       },
-      focus: () => {
-        activeHooks?.onFocusChange(true);
+      focus: (_event, view) => {
+        hooksByView.get(view)?.onFocusChange(true);
         return false;
       },
-      blur: () => {
-        activeHooks?.onFocusChange(false);
+      blur: (_event, view) => {
+        hooksByView.get(view)?.onFocusChange(false);
         return false;
       },
     }),
@@ -213,13 +233,15 @@ export function createEditorExtensions(options: EditorOptions): Extension[] {
     editableCompartment.of(EditorView.editable.of(options.editable)),
     keymap.of([...historyKeymap, ...defaultKeymap, indentWithTab]),
     EditorView.updateListener.of((update) => {
+      const hooks = hooksByView.get(update.view);
+      if (!hooks) return;
       // 热路径零 doc.toString()：把不可变 Text 树直接交给 EditorPane 按需读取/序列化。
       const doc = update.state.doc;
       if (update.docChanged && !update.transactions.some((tr) => tr.annotation(externalAnnotation) === true)) {
-        activeHooks?.onLocalChange(doc);
+        hooks.onLocalChange(doc);
       }
       if (update.docChanged || update.selectionSet) {
-        activeHooks?.onCaret(doc, update.docChanged, update.state.selection.main.head);
+        hooks.onCaret(doc, update.docChanged, update.state.selection.main.head);
       }
     }),
   ];
@@ -243,29 +265,26 @@ export function setEditorEditable(view: EditorView, editable: boolean): void {
   });
 }
 
-/** 偏好（行号/字体/字号）热更新订阅：settings 与编辑器共用 prefs 缓存单源。 */
-export function subscribeEditorPrefs(view: EditorView, placeholder: string): () => void {
-  let lastLineNumbers = loadPrefs().lineNumbers;
-  let lastFontFamily = loadPrefs().fontFamily;
-  let lastFontSize = loadPrefs().fontSize;
+/** 偏好（行号/字体/字号）热更新订阅：settings 与编辑器共用 prefs 缓存单源，仅重配变化分舱。 */
+export function subscribeEditorPrefs(view: EditorView, _placeholder: string): () => void {
+  const initial = loadPrefs();
+  let lastLineNumbers = initial.lineNumbers;
+  let lastFontFamily = initial.fontFamily;
+  let lastFontSize = initial.fontSize;
   return subscribePrefs(() => {
     const prefs = loadPrefs();
-    if (
-      prefs.lineNumbers === lastLineNumbers &&
-      prefs.fontFamily === lastFontFamily &&
-      prefs.fontSize === lastFontSize
-    ) {
-      return;
+    const effects: StateEffect<unknown>[] = [];
+    if (prefs.lineNumbers !== lastLineNumbers) {
+      lastLineNumbers = prefs.lineNumbers;
+      effects.push(lineNumbersCompartment.reconfigure(prefs.lineNumbers ? lineNumbers() : []));
     }
-    lastLineNumbers = prefs.lineNumbers;
-    lastFontFamily = prefs.fontFamily;
-    lastFontSize = prefs.fontSize;
-    applyEditorOptions(view, {
-      lineNumbers: prefs.lineNumbers,
-      fontFamily: prefs.fontFamily,
-      fontSize: prefs.fontSize,
-      placeholder,
-    });
+    if (prefs.fontFamily !== lastFontFamily || prefs.fontSize !== lastFontSize) {
+      lastFontFamily = prefs.fontFamily;
+      lastFontSize = prefs.fontSize;
+      effects.push(themeCompartment.reconfigure(baseTheme(prefs.fontFamily, prefs.fontSize)));
+    }
+    if (effects.length === 0) return;
+    view.dispatch({ effects });
   });
 }
 
@@ -440,6 +459,14 @@ export function takeDetachedHost(key: string): DetachedHostDraft | undefined {
   return value;
 }
 
+/** 插件卸载或热重载时清空模块级编辑器状态缓存，避免持有已卸载宿主草稿引用。 */
+export function resetEditorCaches(): void {
+  snapshots.clear();
+  liveDocs.clear();
+  activeEditors.clear();
+  detachedHosts.clear();
+}
+
 // ---------- 3D 悬浮与脱出缩放兼容（行号测量 + 指针逆投影） ----------
 
 interface InternalEditorView extends EditorView {
@@ -469,6 +496,8 @@ export function installEditor3dCompat(view: EditorView, host: HTMLElement): () =
     if (flatDepth > 0) return fn();
     const stage = find3dStage();
     if (!stage) return fn();
+    const computed = window.getComputedStyle(stage);
+    if (parseCssTransformPlane(computed.transform) === null) return fn();
     const prevTransform = stage.style.transform;
     stage.style.transform = 'none';
     flatDepth += 1;
@@ -496,8 +525,10 @@ export function installEditor3dCompat(view: EditorView, host: HTMLElement): () =
     flatDepth += 1;
     try {
       const flatRect = stage.getBoundingClientRect();
-      const originX = flatRect.left + originLocal.x;
-      const originY = flatRect.top + originLocal.y;
+      const scaleX = stage.offsetWidth > 0 && Number.isFinite(flatRect.width) ? flatRect.width / stage.offsetWidth : 1;
+      const scaleY = stage.offsetHeight > 0 && Number.isFinite(flatRect.height) ? flatRect.height / stage.offsetHeight : 1;
+      const originX = flatRect.left + originLocal.x * scaleX;
+      const originY = flatRect.top + originLocal.y * scaleY;
       const mapped = unprojectFloat3dPoint(coords.x, coords.y, originX, originY, plane) ?? coords;
       return fn(mapped);
     } finally {

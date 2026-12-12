@@ -1,4 +1,3 @@
-import { IconChevronDownOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives';
 /**
  * 模型与思考强度菜单：官方 ModelSelect 座位（conversation.input.model 槽位）
  * 的触发器与两级 cell 菜单复刻。
@@ -14,13 +13,17 @@ import { IconChevronDownOutlineRegular } from '@deepseek-ai/dsh-client-ui-primit
  * 等级菜单在模型未声明默认强度时补官方的 Default（跟随提供方默认）行。
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { IconChevronDownOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ModelCatalogModel, ModelProviderGroup, ModelSelection } from '../host-types';
 import { getSessionDirectory, type DirectorySnapshot } from '../modeldir';
+import { MenuCheck } from '../icons';
 import { useService } from '../services';
+import { errorMessage } from '../util';
 
 import { ModelLabel } from './ModelLabel';
-import { MenuCheck, MenuSurface } from './MenuSurface';
+import { MenuSurface } from './MenuSurface';
+import { useMenuAnchor } from './useAnchoredOverlay';
 import { useSnapshot } from './useSnapshot';
 import { t } from '../i18n';
 
@@ -74,39 +77,70 @@ function effortLabel(
 export function ModelMenu(props: ModelMenuProps): JSX.Element {
   const { sessionId, onNotify } = props;
   const [busy, setBusy] = useState(false);
-  const [open, setOpen] = useState(false);
   const [view, setView] = useState<MenuView>('root');
-  const triggerRef = useRef<HTMLButtonElement | null>(null);
-  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
-  const [anchorRect, setAnchorRect] = useState<{ left: number; top: number; right: number; bottom: number } | null>(null);
+  const { ref: triggerRef, open, anchor, anchorRect, openMenu: openAnchor, close: closeAnchor } = useMenuAnchor<HTMLButtonElement>();
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const prevViewRef = useRef<MenuView>('root');
+  const lastSubViewRef = useRef<'models' | 'efforts'>('models');
 
   // 响应式感知 modelDirectories 就绪：服务晚到时触发钮自动解除禁用。
   useService('modelDirectories');
   const directory = getSessionDirectory(sessionId);
   const snap = useSnapshot(directory?.store) as DirectorySnapshot | undefined;
 
+  const close = useCallback((): void => {
+    closeAnchor();
+    setView('root');
+  }, [closeAnchor]);
+
   // 切换会话时关闭已展开菜单；打开时确保目录已加载（官方 load 语义）。
   useEffect(() => {
-    setOpen(false);
-    setView('root');
-  }, [sessionId]);
+    close();
+  }, [sessionId, close]);
   useEffect(() => {
     if (!open || !directory) return;
     directory.load().catch(() => {});
   }, [open, directory]);
 
+  useEffect(() => {
+    if (!open) {
+      prevViewRef.current = 'root';
+      return;
+    }
+    if (prevViewRef.current === view) return;
+    prevViewRef.current = view;
+    const container = contentRef.current;
+    if (!container) return;
+    if (view === 'root') {
+      const target =
+        container.querySelector<HTMLElement>(`[data-subview="${lastSubViewRef.current}"]`) ??
+        container.querySelector<HTMLElement>('.dci-cell:not(:disabled)');
+      target?.focus({ preventScroll: true });
+      return;
+    }
+    const target =
+      container.querySelector<HTMLElement>('[aria-checked="true"]:not(:disabled)') ??
+      container.querySelector<HTMLElement>('.dci-item:not(:disabled)') ??
+      container.querySelector<HTMLElement>('.dci-cell:not(:disabled)');
+    target?.focus({ preventScroll: true });
+  }, [open, view]);
+
   const openMenu = (): void => {
-    const el = triggerRef.current;
-    if (!el) return;
-    setAnchor(el);
-    setAnchorRect(el.getBoundingClientRect());
     setView('root');
-    setOpen(true);
+    openAnchor();
   };
 
-  const close = (): void => {
-    setOpen(false);
-    setView('root');
+  const enterSubView = (next: 'models' | 'efforts'): void => {
+    lastSubViewRef.current = next;
+    setView(next);
+  };
+
+  const onContentKeyDown = (event: React.KeyboardEvent<HTMLDivElement>): void => {
+    if ((view === 'models' || view === 'efforts') && (event.key === 'ArrowLeft' || event.key === 'Backspace')) {
+      event.preventDefault();
+      event.stopPropagation();
+      setView('root');
+    }
   };
 
   const current = snap?.current ?? null;
@@ -137,42 +171,81 @@ export function ModelMenu(props: ModelMenuProps): JSX.Element {
     try {
       await directory.select(next);
     } catch (error) {
-      onNotify?.('error', error instanceof Error ? error.message : String(error));
+      onNotify?.('error', errorMessage(error));
     } finally {
       setBusy(false);
       close();
     }
   };
 
+  const reasoning = found?.model.reasoning;
+  const effectiveEffort = current?.reasoningEffort ?? reasoning?.defaultEffort;
+  // 官方 effortChoices：模型未声明默认强度时补一行 Default
+  // （写回时省略 reasoningEffort = 跟随提供方默认）。
+  const effortRows = reasoning
+    ? [
+        ...(reasoning.defaultEffort === undefined
+          ? [{ key: 'provider-default', effort: undefined as string | undefined, label: 'Default', description: undefined as string | undefined }]
+          : []),
+        ...reasoning.efforts.map((eff) => ({
+          key: `effort:${eff.id}`,
+          effort: eff.id,
+          label: eff.name,
+          description: eff.description,
+        })),
+      ]
+    : null;
+
   return (
-    <div style={{ position: 'relative', minWidth: 0 }}>
-      <button
-        ref={triggerRef}
-        type="button"
-        className="dci-trigger"
-        data-model=""
-        style={{ maxWidth: 'min(360px, 45cqw)' }}
-        data-open={open}
-        onMouseDown={(e) => e.preventDefault()}
-        disabled={!directory}
-        onClick={() => (open ? close() : openMenu())}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        aria-label={t("tool.model", { name: triggerTitle })}
-        title={t("tool.model", { name: triggerTitle })}
-      >
-        <span className="dci-triggerLabel">{found ? renderCurrentName('trigger', found) : currentModelName}</span>
-        {currentEffort ? <span className="dci-triggerEffort">{currentEffort}</span> : null}
-        <span className="dci-chev" data-open={open}>
-          <IconChevronDownOutlineRegular size={14} />
-        </span>
-      </button>
+    <>
+      <Tooltip label={t('tool.model', { name: triggerTitle })} side="top" delayMs={500} disabled={open} portal>
+        <button
+          ref={triggerRef}
+          type="button"
+          className="dci-trigger"
+          data-model=""
+          style={{ maxWidth: 'min(360px, 45cqw)' }}
+          data-open={open}
+          onMouseDown={(e) => e.preventDefault()}
+          disabled={!directory}
+          onClick={() => (open ? close() : openMenu())}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          aria-label={t("tool.model", { name: triggerTitle })}
+        >
+          <span className="dci-triggerLabel">{found ? renderCurrentName('trigger', found) : currentModelName}</span>
+          {currentEffort ? <span className="dci-triggerEffort">{currentEffort}</span> : null}
+          <span className="dci-chev" data-open={open} aria-hidden="true">
+            <IconChevronDownOutlineRegular size={14} />
+          </span>
+        </button>
+      </Tooltip>
 
       {open && anchor ? (
-        <MenuSurface anchor={anchor} initialRect={anchorRect} onClose={close} alignEnd={true} minWidth={240}>
+        <MenuSurface
+          anchor={anchor}
+          initialRect={anchorRect}
+          onClose={close}
+          alignEnd={true}
+          minWidth={240}
+          ariaLabel={view === 'efforts' ? t('menu.reasoning') : t('menu.model')}
+        >
+          <div ref={contentRef} style={{ display: 'flex', flexDirection: 'column' }} onKeyDown={onContentKeyDown}>
             {view === 'root' ? (
               <>
-                <button type="button" className="dci-cell" onClick={() => setView('models')}>
+                <button
+                  type="button"
+                  className="dci-cell"
+                  role="menuitem"
+                  data-subview="models"
+                  onClick={() => enterSubView('models')}
+                  onKeyDown={(e) => {
+                    if (e.key === 'ArrowRight') {
+                      e.preventDefault();
+                      enterSubView('models');
+                    }
+                  }}
+                >
                   <span className="dci-cellLabel">{t("menu.model")}</span>
                   <span className="dci-cellValue">
                     {found ? renderCurrentName('menu', found) : currentModelName}
@@ -182,7 +255,19 @@ export function ModelMenu(props: ModelMenuProps): JSX.Element {
                   </span>
                 </button>
                 {found?.model.reasoning ? (
-                  <button type="button" className="dci-cell" onClick={() => setView('efforts')}>
+                  <button
+                    type="button"
+                    className="dci-cell"
+                    role="menuitem"
+                    data-subview="efforts"
+                    onClick={() => enterSubView('efforts')}
+                    onKeyDown={(e) => {
+                      if (e.key === 'ArrowRight') {
+                        e.preventDefault();
+                        enterSubView('efforts');
+                      }
+                    }}
+                  >
                     <span className="dci-cellLabel">{t("menu.reasoning")}</span>
                     <span className="dci-cellValue">{currentEffort}</span>
                     <span className="dci-cellChevron" style={{ transform: 'rotate(-90deg)' }} aria-hidden="true">
@@ -195,36 +280,57 @@ export function ModelMenu(props: ModelMenuProps): JSX.Element {
 
             {view === 'models' ? (
               <>
-                <div className="dci-menuLabel">{t("menu.model")}</div>
+                <button
+                  type="button"
+                  className="dci-cell"
+                  role="menuitem"
+                  aria-label={t('menu.back')}
+                  onClick={() => setView('root')}
+                >
+                  <span className="dci-cellChevron" style={{ transform: 'rotate(90deg)' }} aria-hidden="true">
+                    <IconChevronDownOutlineRegular size={14} />
+                  </span>
+                  <span className="dci-cellLabel">{t('menu.back')}</span>
+                  <span className="dci-cellValue">{t('menu.model')}</span>
+                </button>
                 {groups.map((group) => (
-                  <div key={group.id}>
+                  <div key={group.id} role="group" aria-label={group.name}>
                     <div className="dci-menuLabel">{group.name}</div>
                     {group.models.map((model) => {
                       const active = current !== null && current.provider === group.id && current.model === model.id;
                       return (
-                        <button
+                        <Tooltip
                           key={model.id}
-                          type="button"
-                          className="dci-item"
-                          disabled={busy}
-                          title={model.description}
-                          onClick={() => void pick(group, model, model.reasoning?.defaultEffort)}
+                          label={model.description ?? ''}
+                          side="right"
+                          delayMs={400}
+                          disabled={!model.description}
+                          portal
                         >
-                          <span className="dci-itemLabel">
-                            <ModelLabel
-                              provider={{ id: group.id, name: group.name }}
-                              model={model}
-                              placement="option"
-                              selected={active}
-                              fallback={model.name}
-                            />
-                          </span>
-                          {active ? (
-                            <span className="dci-check" aria-hidden="true">
-                              <MenuCheck size={16} />
+                          <button
+                            type="button"
+                            className="dci-item"
+                            role="menuitemradio"
+                            aria-checked={active}
+                            disabled={busy}
+                            onClick={() => void pick(group, model, model.reasoning?.defaultEffort)}
+                          >
+                            <span className="dci-itemLabel">
+                              <ModelLabel
+                                provider={{ id: group.id, name: group.name }}
+                                model={model}
+                                placement="option"
+                                selected={active}
+                                fallback={model.name}
+                              />
                             </span>
-                          ) : null}
-                        </button>
+                            {active ? (
+                              <span className="dci-check" aria-hidden="true">
+                                <MenuCheck size={16} />
+                              </span>
+                            ) : null}
+                          </button>
+                        </Tooltip>
                       );
                     })}
                   </div>
@@ -235,49 +341,57 @@ export function ModelMenu(props: ModelMenuProps): JSX.Element {
 
             {view === 'efforts' ? (
               <>
-                <div className="dci-menuLabel">{t("menu.reasoning")}</div>
-                {(() => {
-                  const reasoning = found?.model.reasoning;
-                  if (!reasoning) return <div className="dci-empty">{t("menu.reasoningNone")}</div>;
-                  const effectiveEffort = current?.reasoningEffort ?? reasoning.defaultEffort;
-                  // 官方 effortChoices：模型未声明默认强度时补一行 Default
-                  // （写回时省略 reasoningEffort = 跟随提供方默认）。
-                  const rows: { key: string; effort: string | undefined; label: string }[] = [
-                    ...(reasoning.defaultEffort === undefined
-                      ? [{ key: 'provider-default', effort: undefined as string | undefined, label: 'Default' }]
-                      : []),
-                    ...reasoning.efforts.map((eff) => ({
-                      key: `effort:${eff.id}`,
-                      effort: eff.id,
-                      label: eff.name,
-                    })),
-                  ];
-                  return rows.map((row) => {
+                <button
+                  type="button"
+                  className="dci-cell"
+                  role="menuitem"
+                  aria-label={t('menu.back')}
+                  onClick={() => setView('root')}
+                >
+                  <span className="dci-cellChevron" style={{ transform: 'rotate(90deg)' }} aria-hidden="true">
+                    <IconChevronDownOutlineRegular size={14} />
+                  </span>
+                  <span className="dci-cellLabel">{t('menu.back')}</span>
+                  <span className="dci-cellValue">{t('menu.reasoning')}</span>
+                </button>
+                {effortRows === null ? (
+                  <div className="dci-empty">{t("menu.reasoningNone")}</div>
+                ) : (
+                  effortRows.map((row) => {
                     const active = effectiveEffort === row.effort;
-                    const named = row.effort === undefined ? undefined : reasoning.efforts.find((e) => e.id === row.effort);
                     return (
-                      <button
+                      <Tooltip
                         key={row.key}
-                        type="button"
-                        className="dci-item"
-                        disabled={busy}
-                        title={named?.description}
-                        onClick={() => found && void pick(found.group, found.model, row.effort)}
+                        label={row.description ?? ''}
+                        side="right"
+                        delayMs={400}
+                        disabled={!row.description}
+                        portal
                       >
-                        <span className="dci-itemLabel">{row.label}</span>
-                        {active ? (
-                          <span className="dci-check" aria-hidden="true">
-                            <MenuCheck size={16} />
-                          </span>
-                        ) : null}
-                      </button>
+                        <button
+                          type="button"
+                          className="dci-item"
+                          role="menuitemradio"
+                          aria-checked={active}
+                          disabled={busy}
+                          onClick={() => found && void pick(found.group, found.model, row.effort)}
+                        >
+                          <span className="dci-itemLabel">{row.label}</span>
+                          {active ? (
+                            <span className="dci-check" aria-hidden="true">
+                              <MenuCheck size={16} />
+                            </span>
+                          ) : null}
+                        </button>
+                      </Tooltip>
                     );
-                  });
-                })()}
+                  })
+                )}
               </>
             ) : null}
-          </MenuSurface>
+          </div>
+        </MenuSurface>
       ) : null}
-    </div>
+    </>
   );
 }

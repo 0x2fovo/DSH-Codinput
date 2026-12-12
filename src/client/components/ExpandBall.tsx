@@ -21,6 +21,7 @@ import { useSidebarCarry } from '../sideinput';
 import { SIDEBAR_TAB_KIND } from '../sidebar';
 import { IconBrand } from '../icons';
 import { t, useT } from '../i18n';
+import { clamp } from '../util';
 
 /** 球径（比官方角落按钮的 28px 大一档，置于内容之上需更显眼）。 */
 const BALL_SIZE = 36;
@@ -30,6 +31,11 @@ const BALL_ICON = 18;
 const HEADER_INSET = 12;
 /** 与标题栏底边的间距。 */
 const HEADER_GAP = 8;
+/** 视口最小留距（避免小球被挤出视口边缘）。 */
+const VIEWPORT_MARGIN = 8;
+/** 标题栏发现轮询间隔与上限（10s 后停止空转）。 */
+const DISCOVERY_INTERVAL_MS = 250;
+const DISCOVERY_CAP_MS = 10_000;
 
 /**
  * 标题栏元素：会话头部（`<header>` 带 role=banner）。优先语义角色，
@@ -49,39 +55,73 @@ export function CodinputBall(props: { sessionId?: string }): JSX.Element | null 
   useEffect(() => {
     if (!active) {
       setPos(null);
-      return;
+      return undefined;
     }
+    let observedHeader: HTMLElement | null = null;
+    let timer = 0;
+    let elapsed = 0;
+    const stopPolling = (): void => {
+      if (timer !== 0) {
+        window.clearInterval(timer);
+        timer = 0;
+      }
+    };
     const measure = (): void => {
-      const rect = headerElement()?.getBoundingClientRect();
+      const target = observedHeader?.isConnected ? observedHeader : headerElement();
+      const rect = target?.getBoundingClientRect();
       if (!rect || rect.height === 0) return;
+      const rawLeft = Math.round(rect.right - HEADER_INSET - BALL_SIZE);
+      const rawTop = Math.round(rect.bottom + HEADER_GAP);
       const next = {
-        left: Math.round(rect.right - HEADER_INSET - BALL_SIZE),
-        top: Math.round(rect.bottom + HEADER_GAP),
+        left: clamp(rawLeft, VIEWPORT_MARGIN, Math.max(VIEWPORT_MARGIN, window.innerWidth - BALL_SIZE - VIEWPORT_MARGIN)),
+        top: clamp(rawTop, VIEWPORT_MARGIN, Math.max(VIEWPORT_MARGIN, window.innerHeight - BALL_SIZE - VIEWPORT_MARGIN)),
       };
       setPos((prev) => (prev && prev.left === next.left && prev.top === next.top ? prev : next));
     };
-    measure();
-    let observedHeader = headerElement();
-    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null;
-    if (observedHeader && observer) observer.observe(observedHeader);
-    window.addEventListener('resize', measure);
-    // 头部尚未挂载（会话切换/重挂载）时短轮询兜底，量到即挂 ResizeObserver 并停止轮询。
-    const timer = observedHeader
-      ? 0
-      : window.setInterval(() => {
-          const nextHeader = headerElement();
-          if (!nextHeader) return;
-          observedHeader = nextHeader;
-          observer?.observe(nextHeader);
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(() => sync()) : null;
+    const bindHeader = (): boolean => {
+      if (observedHeader && !observedHeader.isConnected) {
+        observer?.unobserve(observedHeader);
+        observedHeader = null;
+      }
+      const nextHeader = observedHeader ?? headerElement();
+      if (!nextHeader) return false;
+      if (nextHeader !== observedHeader) {
+        observedHeader = nextHeader;
+        observer?.observe(nextHeader);
+      }
+      return true;
+    };
+    const startPolling = (): void => {
+      if (timer !== 0) return;
+      elapsed = 0;
+      timer = window.setInterval(() => {
+        elapsed += DISCOVERY_INTERVAL_MS;
+        if (bindHeader()) {
+          stopPolling();
           measure();
-          window.clearInterval(timer);
-        }, 250);
+          return;
+        }
+        if (elapsed >= DISCOVERY_CAP_MS) stopPolling();
+      }, DISCOVERY_INTERVAL_MS);
+    };
+    const sync = (): void => {
+      if (!bindHeader()) {
+        startPolling();
+        return;
+      }
+      stopPolling();
+      measure();
+    };
+
+    sync();
+    window.addEventListener('resize', sync);
     return () => {
       observer?.disconnect();
-      window.removeEventListener('resize', measure);
-      if (timer !== 0) window.clearInterval(timer);
+      window.removeEventListener('resize', sync);
+      stopPolling();
     };
-  }, [active]);
+  }, [active, sessionId]);
 
   if (!active || !pos) return null;
   return createPortal(

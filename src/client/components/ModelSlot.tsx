@@ -26,10 +26,10 @@ import type { ReactNode } from 'react';
 import type { SlotEntryLike } from '../host-types';
 import {
   entryId,
-  entryInjectFailed,
   firstComponentEntry,
   renderChildSlot,
   renderSlotEntry,
+  resolveSlotInject,
   useSlotEntries,
 } from './slotEntry';
 
@@ -87,13 +87,15 @@ export const ModelSlot = memo(function ModelSlot(props: ModelSlotProps): JSX.Ele
 
   // 让位可行性：条目 inject 在插件 fiber 里不可复现时（依赖宿主服务面的注入），
   // 回退自绘芯片，而不是下发必然崩溃的 props。
-  if (entryInjectFailed(occupant, sessionId)) return <>{fallback}</>;
+  const resolvedInject = resolveSlotInject(occupant, sessionId);
+  if (resolvedInject?.failed) return <>{fallback}</>;
 
   return renderSlotEntry(occupant, `model:${entryId(occupant, 0)}`, {
     sessionId,
     standard,
     ownerProps: { locked, renderSlot },
     fallback,
+    resolvedInject,
   });
 });
 

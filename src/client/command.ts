@@ -9,7 +9,7 @@
  * 经总线请求 body 关掉自己的标签（见 sideinput）。
  */
 
-import type { ClientContext } from './host-types';
+import type { ClientContext, CommandUiFace } from './host-types';
 import { stash } from './services';
 import { loadPrefs, savePrefs } from './prefs';
 import { carriedSessionIds, requestSidebarTabClose } from './sideinput';
@@ -46,20 +46,42 @@ function stripCommandToken(sessionId: string | undefined): void {
   }
 }
 
+function extractSessionIdFromArgs(args: readonly unknown[]): string | undefined {
+  for (const arg of args) {
+    if (typeof arg === 'string' && arg.length > 0) return arg;
+    if (arg && typeof arg === 'object') {
+      const rec = arg as Record<string, unknown>;
+      if (typeof rec['sessionId'] === 'string' && rec['sessionId'].length > 0) return rec['sessionId'];
+      const session = rec['session'];
+      if (session && typeof session === 'object') {
+        const sid = (session as Record<string, unknown>)['id'] ?? (session as Record<string, unknown>)['sessionId'];
+        if (typeof sid === 'string' && sid.length > 0) return sid;
+      }
+      const ctx = rec['ctx'];
+      if (ctx && typeof ctx === 'object') {
+        const sid = (ctx as Record<string, unknown>)['sessionId'];
+        if (typeof sid === 'string' && sid.length > 0) return sid;
+      }
+      if (typeof rec['id'] === 'string' && rec['id'].length > 0) return rec['id'];
+    }
+  }
+  return undefined;
+}
+
 /**
  * 单行搬移：把 name 的行移动到 locate 给出的目标下标（其余行原序不动）。
  * 官方空查询走 sectionRows（「添加/指令」按使用序固定节构），贡献默认追加
  * 在「指令」节尾——整列排序会把小节排散、节头重复渲染，只能单行搬。
  */
 function moveRow<T extends { name: string }>(
-  list: readonly T[],
+  list: T[],
   name: string,
   locate: (rows: readonly T[]) => number,
 ): T[] {
   const at = list.findIndex((row) => row.name === name);
-  if (at === -1) return [...list];
+  if (at === -1) return list;
   const target = locate(list);
-  if (target === at || target === at + 1) return [...list];
+  if (target < 0 || target === at || target === at + 1) return list;
   const moved = [...list];
   moved.splice(at, 1);
   moved.splice(target > at ? target - 1 : target, 0, list[at]);
@@ -69,10 +91,7 @@ function moveRow<T extends { name: string }>(
 export function registerCodinputCommand(ctx: ClientContext): void {
   runGuarded('command.register', () => {
     ctx.inject(['commandUi'], (scope: Record<string, unknown>) => {
-      const commandUi = scope['commandUi'] as {
-        register(contribution: Record<string, unknown>): () => void;
-        candidates?(session: unknown, req: { query: string }): Promise<unknown[]>;
-      } | undefined;
+      const commandUi = scope['commandUi'] as CommandUiFace | undefined;
       if (typeof commandUi?.register !== 'function') {
         diagWindow().__dshCodinputShell['command'] = 'commandUi-unavailable';
         return;
@@ -84,28 +103,38 @@ export function registerCodinputCommand(ctx: ClientContext): void {
       if (typeof commandUi.candidates === 'function') {
         const hadOwn = Object.prototype.hasOwnProperty.call(commandUi, 'candidates');
         const original = commandUi.candidates;
+        let active = true;
         const patched = (session: unknown, req: { query: string }) =>
           Promise.resolve(original.call(commandUi, session, req)).then((rows) => {
-            if (req.query !== '' || !Array.isArray(rows)) return rows;
+            if (!active || req.query !== '' || !Array.isArray(rows)) return rows;
             let list = rows as { name: string; section?: string }[];
             const addSection = list.find((row) => row.name === 'goal' || row.name === 'plan' || row.name === 'feedback')?.section;
             if (addSection !== undefined) {
-              list = moveRow(list, 'file', (all) => {
-                const first = all.findIndex((row) => row.section === addSection && row.name !== 'file');
-                return first === -1 ? all.length : first;
-              });
+              list = moveRow(list, 'file', (all) =>
+                all.findIndex((row) => row.section === addSection && row.name !== 'file'),
+              );
             }
             list = moveRow(list, 'codinput', (all) => {
               const own = all.find((row) => row.name === 'codinput');
+              if (!own) return -1;
               const first = all.findIndex(
-                (row) => row.section === own?.section && row.name !== 'codinput' && row.name.toLowerCase() > 'codinput',
+                (row) => row.section === own.section && row.name !== 'codinput' && row.name.toLowerCase() > 'codinput',
               );
-              return first === -1 ? all.length : first;
+              if (first !== -1) return first;
+              let lastInSection = -1;
+              for (let i = all.length - 1; i >= 0; i--) {
+                if (all[i]?.section === own.section) {
+                  lastInSection = i;
+                  break;
+                }
+              }
+              return lastInSection === -1 ? -1 : lastInSection + 1;
             });
             return list;
           });
         commandUi.candidates = patched;
         restoreOrder = () => {
+          active = false;
           // 仅当仍是本插件挂的包装器时才还原，避免覆盖后装载插件的补丁；
           // 原方法来自原型链时直接 delete，避免在实例上残留遮蔽属性。
           if (commandUi.candidates !== patched) return;
@@ -124,11 +153,17 @@ export function registerCodinputCommand(ctx: ClientContext): void {
             available: () => true,
             ui: {
               kind: 'action',
-              run: () => {
+              run: (...args: unknown[]) => {
                 // 卸载会清掉诊断 sessionId，先捕获（清理必须在卸载前做完，
                 // 否则官方输入框挂载时就会带上残留 token）。
-                const sessionId = diagWindow().__dshCodinputSessionId ?? undefined;
-                stripCommandToken(sessionId);
+                const argSessionId = extractSessionIdFromArgs(args);
+                if (argSessionId) {
+                  stripCommandToken(argSessionId);
+                } else {
+                  const active = diagWindow().__dshCodinputSessionId;
+                  const fallbackIds = new Set<string>(active ? [active, ...carriedSessionIds()] : carriedSessionIds());
+                  for (const sid of fallbackIds) stripCommandToken(sid);
+                }
                 const next = savePrefs({ enabled: !loadPrefs().enabled });
                 // 侧栏里发起的退出：关掉承载会话的 Codinput 标签（body 经
                 // tab 域 actions.close 关闭、卸载撤销承载），主输入回到官方

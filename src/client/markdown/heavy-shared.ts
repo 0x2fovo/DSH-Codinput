@@ -15,12 +15,29 @@ export { escapeHtml };
 
 /** 一次 fromCharCode 展开的字节数（远小于调用栈上限，长公式也不会爆栈）。 */
 const BASE64_CHUNK = 0x8000;
+let sharedEncoder: TextEncoder | null = null;
+let sharedDecoder: TextDecoder | null = null;
+
+function getEncoder(): TextEncoder | null {
+  if (sharedEncoder) return sharedEncoder;
+  if (typeof TextEncoder === 'undefined') return null;
+  sharedEncoder = new TextEncoder();
+  return sharedEncoder;
+}
+
+function getDecoder(): TextDecoder | null {
+  if (sharedDecoder) return sharedDecoder;
+  if (typeof TextDecoder === 'undefined') return null;
+  sharedDecoder = new TextDecoder();
+  return sharedDecoder;
+}
 
 /** UTF-8 文本 → base64（无 btoa/TextEncoder 的极端环境下返回空串）。 */
 export function encodeBase64Utf8(text: string): string {
-  if (typeof btoa !== 'function' || typeof TextEncoder === 'undefined') return '';
+  const encoder = getEncoder();
+  if (typeof btoa !== 'function' || !encoder) return '';
   try {
-    const bytes = new TextEncoder().encode(text);
+    const bytes = encoder.encode(text);
     let binary = '';
     for (let i = 0; i < bytes.length; i += BASE64_CHUNK) {
       binary += String.fromCharCode(...bytes.subarray(i, i + BASE64_CHUNK));
@@ -33,12 +50,13 @@ export function encodeBase64Utf8(text: string): string {
 
 /** base64 → UTF-8 文本（脏数据返回空串，绝不抛错）。 */
 export function decodeBase64Utf8(encoded: string): string {
-  if (encoded === '' || typeof atob !== 'function' || typeof TextDecoder === 'undefined') return '';
+  const decoder = getDecoder();
+  if (encoded === '' || typeof atob !== 'function' || !decoder) return '';
   try {
     const binary = atob(encoded);
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-    return new TextDecoder().decode(bytes);
+    return decoder.decode(bytes);
   } catch {
     return '';
   }

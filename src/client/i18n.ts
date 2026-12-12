@@ -11,14 +11,14 @@
  */
 
 import { useSyncExternalStore } from 'react';
+import { createEmitter } from './emitter';
 
 export type TranslateParams = Record<string, string | number>;
-type Dict = Record<string, string>;
 
 const NS = 'dsh-codinput';
 
 /** 中文词典（默认语言，也是宿主缺词典键时的兜底）。 */
-const ZH: Dict = {
+const ZH = {
   'head.edit': '编辑',
   'head.preview': '预览',
   'head.editOnly': '仅编辑',
@@ -54,6 +54,7 @@ const ZH: Dict = {
   'menu.reasoningNone': '当前模型未提供推理等级。',
   'menu.refreshingModels': '正在刷新模型列表…',
   'menu.noModels': '没有可用的模型。',
+  'menu.back': '返回',
   'md.mermaidError': 'Mermaid 渲染失败',
   'perm.trigger': '访问模式，当前：{name}',
   'perm.confirmTitle': '确认启用完全权限？',
@@ -76,6 +77,7 @@ const ZH: Dict = {
   'umsg.copy': '复制',
   'umsg.copied': '已复制',
   'umsg.referenceSummary': '引用：{labels}',
+  'umsg.referenceSeparator': '、',
   'umsg.clock.md': '{m}月{d}日',
   'umsg.clock.ymd': '{y}年{m}月{d}日',
   'umsg.extraBlock': '额外内容块',
@@ -102,6 +104,11 @@ const ZH: Dict = {
   'set.fontScanDenied': '未授予本机字体访问权限',
   'set.fontImport': '导入字体文件 (.woff2 / .ttf / .otf)',
   'set.fontImportFailed': '字体导入失败：{reason}',
+  'set.fontUnsupportedFormat': '仅支持 .woff2、.ttf 和 .otf 字体文件',
+  'set.fontInvalidSize': '字体文件大小必须在 1 B 到 16 MiB 之间',
+  'set.fontApiUnavailable': '当前环境不支持 FontFace API',
+  'set.fontDisposed': '字体生命周期已释放',
+  'set.fontDbFailed': '字体存储写入失败',
   'set.fontRemove': '移除导入的字体 {name}',
   'set.fontReset': '恢复默认字体',
   'set.fontStatusLoaded': '已生效 · {name}',
@@ -120,6 +127,7 @@ const ZH: Dict = {
   'set.defaultView': '默认视图',
   'set.defaultViewDesc': '接管面板初始显示的形态',
   'set.recording': '按键…',
+  'set.hotkeyConflict': '快捷键冲突，请重新按键',
   'set.reset': '恢复默认',
   'set.resetAction': '重置',
   'set.resetAll': '清空全部 Codinput 偏好',
@@ -140,10 +148,12 @@ const ZH: Dict = {
   'float.dockPulling': '向上拖出以悬浮 · 松手取消',
   'float.dockIdle': '拖回底部恢复普通模式',
   'float.dockArmed': '松手恢复普通模式',
-};
+} as const;
+
+export type I18nKey = keyof typeof ZH;
 
 /** 英文词典（键集与中文一致）。 */
-const EN: Dict = {
+const EN: Record<I18nKey, string> = {
   'head.edit': 'Edit',
   'head.preview': 'Preview',
   'head.editOnly': 'Edit only',
@@ -179,6 +189,7 @@ const EN: Dict = {
   'menu.reasoningNone': 'The current model exposes no reasoning effort.',
   'menu.refreshingModels': 'Refreshing model list…',
   'menu.noModels': 'No models available.',
+  'menu.back': 'Back',
   'md.mermaidError': 'Mermaid render failed',
   'perm.trigger': 'Access mode, current: {name}',
   'perm.confirmTitle': 'Enable full access?',
@@ -201,6 +212,7 @@ const EN: Dict = {
   'umsg.copy': 'Copy',
   'umsg.copied': 'Copied',
   'umsg.referenceSummary': 'Referenced: {labels}',
+  'umsg.referenceSeparator': ', ',
   'umsg.clock.md': '{m}/{d}',
   'umsg.clock.ymd': '{y}/{m}/{d}',
   'umsg.extraBlock': 'Extra content block',
@@ -228,6 +240,11 @@ const EN: Dict = {
   'set.fontScanDenied': 'Local font access permission denied',
   'set.fontImport': 'Import font file (.woff2 / .ttf / .otf)',
   'set.fontImportFailed': 'Font import failed: {reason}',
+  'set.fontUnsupportedFormat': 'Only .woff2, .ttf, and .otf font files are supported',
+  'set.fontInvalidSize': 'Font file must be between 1 B and 16 MiB',
+  'set.fontApiUnavailable': 'FontFace API is unavailable',
+  'set.fontDisposed': 'Font lifecycle disposed',
+  'set.fontDbFailed': 'Font storage write failed',
   'set.fontRemove': 'Remove imported font {name}',
   'set.fontReset': 'Reset to default font',
   'set.fontStatusLoaded': 'Active · {name}',
@@ -246,6 +263,7 @@ const EN: Dict = {
   'set.defaultView': 'Default view',
   'set.defaultViewDesc': 'Initial layout of the takeover panel',
   'set.recording': 'Press keys…',
+  'set.hotkeyConflict': 'Shortcut conflicts with another binding',
   'set.reset': 'Reset',
   'set.resetAction': 'Reset',
   'set.resetAll': 'Clear all Codinput preferences',
@@ -269,7 +287,7 @@ const EN: Dict = {
 };
 
 interface LocaleFaceLike {
-  register?(ns: string, locale: string, dict: Dict): (() => void) | void;
+  register?(ns: string, locale: string, dict: Readonly<Record<string, string>>): (() => void) | void;
   bind?(ns: string): (key: string, params?: TranslateParams) => string;
   subscribe?(fn: () => void): () => void;
   getSnapshot?(): { active?: string };
@@ -279,12 +297,16 @@ let hostFace: LocaleFaceLike | null = null;
 let bound: ((key: string, params?: TranslateParams) => string) | null = null;
 let activeLocale = 'zh';
 let localeVersion = 0;
-const listeners = new Set<() => void>();
-const foreignBinds = new Map<string, ((key: string, params?: TranslateParams) => string) | null>();
+let activeCleanup: (() => void) | null = null;
+const i18nEmitter = createEmitter('i18n');
+const foreignBinds = new Map<string, (key: string, params?: TranslateParams) => string>();
+
+const ZH_DICT: Readonly<Record<string, string>> = ZH;
+const EN_DICT: Readonly<Record<string, string>> = EN;
 
 function emit(): void {
   localeVersion += 1;
-  for (const fn of listeners) fn();
+  i18nEmitter.emit();
 }
 
 function interpolate(text: string, params?: TranslateParams): string {
@@ -296,45 +318,52 @@ function interpolate(text: string, params?: TranslateParams): string {
 }
 
 /** 当前语言的内置词典（宿主 bind 不可用时的兜底）。 */
-function builtinDict(): Dict {
-  return activeLocale.startsWith('zh') ? ZH : EN;
+function builtinDict(): Readonly<Record<string, string>> {
+  return activeLocale.startsWith('zh') ? ZH_DICT : EN_DICT;
 }
 
 /** 安装：注册词典并绑定翻译函数（宿主 locale 服务就绪后调用一次；返回卸载清理函数）。 */
 export function installI18n(locale: unknown): (() => void) | undefined {
   const face = locale as LocaleFaceLike | undefined;
   if (!face) return undefined;
+  activeCleanup?.();
   hostFace = face;
   foreignBinds.clear();
   const disposers: Array<() => void> = [];
   try {
     const offZh = face.register?.(NS, 'zh', ZH);
     if (typeof offZh === 'function') disposers.push(offZh);
+  } catch {
+    // 重复注册或宿主异常时忽略，继续尝试英文词典与 bind。
+  }
+  try {
     const offEn = face.register?.(NS, 'en', EN);
     if (typeof offEn === 'function') disposers.push(offEn);
+  } catch {
+    // 重复注册或宿主异常时忽略，继续尝试 bind。
+  }
+  try {
     bound = face.bind?.(NS) ?? null;
   } catch {
-    // 重复注册（热重载）或形状漂移：退回内置词典
-    try {
-      bound = face.bind?.(NS) ?? null;
-    } catch {
-      bound = null;
-    }
+    bound = null;
   }
   try {
     const snapshot = face.getSnapshot?.();
     if (snapshot?.active) activeLocale = snapshot.active;
     const offSub = face.subscribe?.(() => {
       const next = face.getSnapshot?.();
-      if (next?.active && next.active !== activeLocale) activeLocale = next.active;
-      emit();
+      if (next?.active && next.active !== activeLocale) {
+        activeLocale = next.active;
+        emit();
+      }
     });
     if (typeof offSub === 'function') disposers.push(offSub);
   } catch {
     /* 快照不可用：语言切换不重渲染，但不影响首屏文案 */
   }
   emit();
-  return () => {
+  const cleanup = (): void => {
+    if (activeCleanup === cleanup) activeCleanup = null;
     for (const off of disposers.splice(0)) {
       try {
         off();
@@ -348,6 +377,8 @@ export function installI18n(locale: unknown): (() => void) | undefined {
       foreignBinds.clear();
     }
   };
+  activeCleanup = cleanup;
+  return cleanup;
 }
 
 /**
@@ -371,10 +402,7 @@ export function bindForeign(ns: string): ((key: string, params?: TranslateParams
 }
 
 export function subscribeI18n(fn: () => void): () => void {
-  listeners.add(fn);
-  return () => {
-    listeners.delete(fn);
-  };
+  return i18nEmitter.subscribe(fn);
 }
 
 function getLocaleVersion(): number {
@@ -390,7 +418,7 @@ function lookup(key: string, params?: TranslateParams): string | undefined {
       /* 落到内置词典 */
     }
   }
-  const dict = builtinDict()[key] ?? ZH[key];
+  const dict = builtinDict()[key] ?? ZH_DICT[key];
   return dict === undefined ? undefined : interpolate(dict, params);
 }
 
@@ -398,7 +426,7 @@ function lookup(key: string, params?: TranslateParams): string | undefined {
  * 翻译。优先级：宿主 bind（按当拍语言查，含宿主自己的回退链）→ 内置词典 →
  * 原 key。宿主词典缺键时 bind 原样返回 key，这里据此再落到内置词典。
  */
-export function t(key: string, params?: TranslateParams): string {
+export function t(key: I18nKey, params?: TranslateParams): string {
   return lookup(key, params) ?? key;
 }
 
@@ -407,7 +435,7 @@ export function t(key: string, params?: TranslateParams): string {
  * （8 种语言、与官方输入框逐字一致），不再由本插件的 zh/en 复刻一遍。
  * 键值映射到官方 rc.3 的 `input.*` / `file.*` 等键；宿主词典缺失时回退内置词典。
  */
-const HOST_BAR_KEYS: Record<string, string> = {
+const HOST_BAR_KEYS: Partial<Record<I18nKey, string>> = {
   'tool.command': 'input.commands',
   'tool.send': 'input.send',
   'tool.stop': 'input.stop',
@@ -427,7 +455,7 @@ const HOST_BAR_KEYS: Record<string, string> = {
  * 官方 bar 文案：优先取宿主 `conversation` 词典（与官方输入框逐字一致、随宿主
  * 语言包），缺失时回退本插件词典。用于工具行标签/提示等「官方已有同名文案」处。
  */
-export function tBar(key: string, params?: TranslateParams): string {
+export function tBar(key: I18nKey, params?: TranslateParams): string {
   const hostKey = HOST_BAR_KEYS[key];
   if (hostKey !== undefined) {
     const host = bindForeign('conversation');

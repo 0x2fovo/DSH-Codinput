@@ -12,8 +12,8 @@
  * 一律回退 fallback（官方 renderSlot 的 fallback 同参）。
  */
 
-import { createElement, useMemo } from 'react';
-import { EntryBoundary, firstComponentEntry, translatorFor, useSlotEntries } from './slotEntry';
+import { useMemo } from 'react';
+import { firstComponentEntry, renderSlotEntry, translatorFor, useSlotEntries } from './slotEntry';
 
 const LABEL_SLOT = 'conversation.input.model.label';
 
@@ -39,21 +39,16 @@ export function ModelLabel(props: ModelLabelProps): JSX.Element {
     [entry],
   );
 
-  let label: React.ReactNode = fallback;
-  if (entry && translator) {
-    label = createElement(entry.component as React.ComponentType<Record<string, unknown>>, {
-      provider,
-      model,
-      placement,
-      selected,
-      t: translator,
-    });
-  }
   return (
     <span data-provider-id={provider.id} data-model-id={model.id}>
-      <EntryBoundary fallback={fallback} resetKey={`${provider.id}:${model.id}`} entry={entry}>
-        {label}
-      </EntryBoundary>
+      {entry && translator
+        ? renderSlotEntry(entry, undefined, {
+            resetKey: `${provider.id}:${model.id}`,
+            fallback,
+            translator,
+            ownerProps: { provider, model, placement, selected },
+          })
+        : fallback}
     </span>
   );
 }

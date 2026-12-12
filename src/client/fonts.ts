@@ -8,6 +8,8 @@
  */
 
 import { useSyncExternalStore } from 'react';
+import { createEmitter } from './emitter';
+import { t, type I18nKey } from './i18n';
 
 export const DEFAULT_FONT_FALLBACK = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
 export const DEFAULT_FONT_FAMILY = `'JetBrains Mono', ${DEFAULT_FONT_FALLBACK}`;
@@ -175,17 +177,24 @@ export function buildFontStack(input: string): string {
   if (base.length > FONT_FAMILY_MAX) {
     // 尽量保留前面的候选字体并留出兜底空间
     const fitting: string[] = [];
+    let fittingHasGeneric = false;
     for (const item of formatted) {
       const candidate = fitting.length === 0 ? item : `${fitting.join(', ')}, ${item}`;
       if (candidate.length > FONT_FAMILY_MAX) break;
       fitting.push(item);
+      if (CSS_GENERIC_FAMILIES.has(unquoteFontName(item).toLowerCase())) {
+        fittingHasGeneric = true;
+      }
     }
     if (fitting.length === 0) return DEFAULT_FONT_FAMILY;
-    const truncated = fitting.join(', ');
-    if (!hasGeneric && `${truncated}, monospace`.length <= FONT_FAMILY_MAX) {
-      return `${truncated}, monospace`;
+    if (!fittingHasGeneric) {
+      while (fitting.length > 0 && `${fitting.join(', ')}, monospace`.length > FONT_FAMILY_MAX) {
+        fitting.pop();
+      }
+      if (fitting.length === 0) return DEFAULT_FONT_FAMILY;
+      return `${fitting.join(', ')}, monospace`;
     }
-    return truncated;
+    return fitting.join(', ');
   }
 
   if (!hasGeneric) {
@@ -225,6 +234,7 @@ export function deriveFontNameFromFile(fileName: string): string {
 
 const PROBE_TEXT = 'mmmmmmmmmmlli0123456789WM@#->中文测试';
 const BASE_FAMILIES = ['monospace', 'sans-serif', 'serif'] as const;
+const AVAILABILITY_CACHE_MAX = 512;
 const availabilityCache = new Map<string, boolean>();
 let measureCtx: CanvasRenderingContext2D | null | undefined;
 
@@ -277,6 +287,10 @@ export function isFontAvailable(family: string): boolean {
       break;
     }
   }
+  if (availabilityCache.size >= AVAILABILITY_CACHE_MAX) {
+    const oldest = availabilityCache.keys().next().value;
+    if (oldest !== undefined) availabilityCache.delete(oldest);
+  }
   availabilityCache.set(cacheKey, detected);
   return detected;
 }
@@ -325,6 +339,30 @@ export async function querySystemFonts(): Promise<SystemFontsResult> {
 
 /* ---------- 本地字体文件导入（IndexedDB + FontFace API） ---------- */
 
+export type FontImportErrorCode =
+  | 'unsupported-format'
+  | 'invalid-size'
+  | 'api-unavailable'
+  | 'disposed'
+  | 'storage-failed';
+
+const FONT_ERROR_KEYS: Record<FontImportErrorCode, I18nKey> = {
+  'unsupported-format': 'set.fontUnsupportedFormat',
+  'invalid-size': 'set.fontInvalidSize',
+  'api-unavailable': 'set.fontApiUnavailable',
+  disposed: 'set.fontDisposed',
+  'storage-failed': 'set.fontDbFailed',
+};
+
+export class FontImportError extends Error {
+  readonly code: FontImportErrorCode;
+  constructor(code: FontImportErrorCode) {
+    super(t(FONT_ERROR_KEYS[code]));
+    this.name = 'FontImportError';
+    this.code = code;
+  }
+}
+
 export interface CustomFontMeta {
   readonly name: string;
   readonly fileName: string;
@@ -344,12 +382,13 @@ const STORE_NAME = 'fonts';
 const loadedFaces = new Map<string, FontFace>();
 const customFontMetas = new Map<string, CustomFontMeta>();
 let customFontsSnapshot: readonly CustomFontMeta[] = Object.freeze([]);
-const customFontListeners = new Set<() => void>();
+const customFontEmitter = createEmitter('fonts');
+let fontEpoch = 0;
 
 function refreshCustomFontsSnapshot(): void {
   const list = Array.from(customFontMetas.values()).sort((a, b) => b.addedAt - a.addedAt);
   customFontsSnapshot = Object.freeze(list);
-  for (const fn of customFontListeners) fn();
+  customFontEmitter.emit();
 }
 
 export function getCustomFonts(): readonly CustomFontMeta[] {
@@ -357,10 +396,7 @@ export function getCustomFonts(): readonly CustomFontMeta[] {
 }
 
 export function subscribeCustomFonts(fn: () => void): () => void {
-  customFontListeners.add(fn);
-  return () => {
-    customFontListeners.delete(fn);
-  };
+  return customFontEmitter.subscribe(fn);
 }
 
 export function useCustomFonts(): readonly CustomFontMeta[] {
@@ -375,6 +411,15 @@ export function isCustomFontLoaded(family: string): boolean {
 function openFontDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
   return new Promise((resolve) => {
+    let settled = false;
+    const settle = (db: IDBDatabase | null): void => {
+      if (settled) {
+        db?.close();
+        return;
+      }
+      settled = true;
+      resolve(db);
+    };
     try {
       const req = indexedDB.open(DB_NAME, DB_VERSION);
       req.onupgradeneeded = () => {
@@ -383,82 +428,88 @@ function openFontDb(): Promise<IDBDatabase | null> {
           db.createObjectStore(STORE_NAME, { keyPath: 'name' });
         }
       };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
-      req.onblocked = () => resolve(null);
+      req.onsuccess = () => settle(req.result);
+      req.onerror = () => settle(null);
+      req.onblocked = () => settle(null);
     } catch {
-      resolve(null);
+      settle(null);
     }
   });
 }
 
-async function readAllFontRecords(): Promise<StoredFontRecord[]> {
+async function withFontStore<T>(
+  mode: IDBTransactionMode,
+  run: (store: IDBObjectStore, setResult: (val: T) => void) => void,
+  options: { fallback: T; throwOnError?: boolean },
+): Promise<T> {
   const db = await openFontDb();
-  if (!db) return [];
-  return new Promise((resolve) => {
+  if (!db) return options.fallback;
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let result = options.fallback;
+    const closeDb = (): void => {
+      try {
+        db.close();
+      } catch {
+        /* 忽略重复关闭 */
+      }
+    };
+    const finish = (err?: unknown): void => {
+      if (settled) return;
+      settled = true;
+      closeDb();
+      if (err !== undefined && options.throwOnError) reject(err);
+      else resolve(err !== undefined ? options.fallback : result);
+    };
     try {
-      const tx = db.transaction(STORE_NAME, 'readonly');
+      const tx = db.transaction(STORE_NAME, mode);
       const store = tx.objectStore(STORE_NAME);
+      tx.oncomplete = () => finish();
+      tx.onerror = () => finish(tx.error ?? new FontImportError('storage-failed'));
+      tx.onabort = () => finish(tx.error ?? new FontImportError('storage-failed'));
+      run(store, (val) => {
+        result = val;
+      });
+    } catch (err) {
+      finish(err);
+    }
+  });
+}
+
+function readAllFontRecords(): Promise<StoredFontRecord[]> {
+  return withFontStore<StoredFontRecord[]>(
+    'readonly',
+    (store, setResult) => {
       const req = store.getAll();
       req.onsuccess = () => {
-        db.close();
-        resolve(Array.isArray(req.result) ? (req.result as StoredFontRecord[]) : []);
+        setResult(Array.isArray(req.result) ? (req.result as StoredFontRecord[]) : []);
       };
-      req.onerror = () => {
-        db.close();
-        resolve([]);
-      };
-    } catch {
-      db.close();
-      resolve([]);
-    }
-  });
+    },
+    { fallback: [] },
+  );
 }
 
-async function writeFontRecord(record: StoredFontRecord): Promise<void> {
-  const db = await openFontDb();
-  if (!db) return;
-  return new Promise((resolve, reject) => {
-    try {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      const store = tx.objectStore(STORE_NAME);
+function writeFontRecord(record: StoredFontRecord, oldCasingKey?: string): Promise<void> {
+  return withFontStore<void>(
+    'readwrite',
+    (store) => {
+      if (oldCasingKey !== undefined && oldCasingKey !== record.name) {
+        store.delete(oldCasingKey);
+      }
       store.put(record);
-      tx.oncomplete = () => {
-        db.close();
-        resolve();
-      };
-      tx.onerror = () => {
-        db.close();
-        reject(tx.error ?? new Error('IndexedDB write failed'));
-      };
-    } catch (err) {
-      db.close();
-      reject(err);
-    }
-  });
+    },
+    { fallback: undefined, throwOnError: true },
+  );
 }
 
-async function deleteFontRecord(name: string): Promise<void> {
-  const db = await openFontDb();
-  if (!db) return;
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      const store = tx.objectStore(STORE_NAME);
+function deleteFontRecord(name: string): Promise<void> {
+  return withFontStore<void>(
+    'readwrite',
+    (store) => {
       store.delete(name);
-      tx.oncomplete = () => {
-        db.close();
-        resolve();
-      };
-      tx.onerror = () => {
-        db.close();
-        resolve();
-      };
-    } catch {
-      db.close();
-      resolve();
-    }
-  });
+    },
+    { fallback: undefined },
+  );
 }
 
 function registerFace(name: string, face: FontFace, meta: CustomFontMeta): void {
@@ -482,17 +533,21 @@ function registerFace(name: string, face: FontFace, meta: CustomFontMeta): void 
 /** 启动时从 IndexedDB 恢复用户导入的本地字体并注册到 document.fonts。 */
 export async function hydrateCustomFonts(): Promise<void> {
   if (typeof FontFace === 'undefined' || typeof document === 'undefined' || !document.fonts) return;
+  const epoch = fontEpoch;
   const records = await readAllFontRecords();
-  if (records.length === 0) return;
+  if (epoch !== fontEpoch || records.length === 0) return;
 
   let changed = false;
   for (const rec of records) {
+    if (epoch !== fontEpoch) return;
     if (!rec || typeof rec.name !== 'string' || !(rec.data instanceof ArrayBuffer)) continue;
     const key = rec.name.toLowerCase();
     if (loadedFaces.has(key)) continue;
     try {
-      const face = new FontFace(rec.name, rec.data);
+      const face = new FontFace(formatFontFamilyName(rec.name), rec.data);
       await face.load();
+      if (epoch !== fontEpoch) return;
+      if (loadedFaces.has(key)) continue;
       registerFace(rec.name, face, {
         name: rec.name,
         fileName: rec.fileName,
@@ -504,33 +559,38 @@ export async function hydrateCustomFonts(): Promise<void> {
       /* 忽略损坏记录 */
     }
   }
-  if (changed) refreshCustomFontsSnapshot();
+  if (changed && epoch === fontEpoch) refreshCustomFontsSnapshot();
 }
 
 /** 导入本地 `.woff2` / `.ttf` / `.otf` 字体文件：先校验并加载 FontFace，再持久化到 IndexedDB。 */
 export async function importCustomFontFile(file: File): Promise<CustomFontMeta> {
   if (!FONT_FILE_EXT_RE.test(file.name)) {
-    throw new Error('Only .woff2, .ttf, and .otf font files are supported');
+    throw new FontImportError('unsupported-format');
   }
   if (file.size <= 0 || file.size > CUSTOM_FONT_MAX_BYTES) {
-    throw new Error('Font file must be between 1 B and 16 MiB');
+    throw new FontImportError('invalid-size');
   }
   if (typeof FontFace === 'undefined' || typeof document === 'undefined' || !document.fonts) {
-    throw new Error('FontFace API is unavailable');
+    throw new FontImportError('api-unavailable');
   }
 
+  const epoch = fontEpoch;
   const buffer = await file.arrayBuffer();
+  if (epoch !== fontEpoch) throw new FontImportError('disposed');
   const name = deriveFontNameFromFile(file.name);
-  const face = new FontFace(name, buffer);
+  const face = new FontFace(formatFontFamilyName(name), buffer);
   await face.load();
+  if (epoch !== fontEpoch) throw new FontImportError('disposed');
 
+  const prevMeta = customFontMetas.get(name.toLowerCase());
   const meta: CustomFontMeta = {
     name,
     fileName: file.name,
     size: file.size,
     addedAt: Date.now(),
   };
-  await writeFontRecord({ ...meta, data: buffer });
+  await writeFontRecord({ ...meta, data: buffer }, prevMeta?.name);
+  if (epoch !== fontEpoch) return meta;
   registerFace(name, face, meta);
   refreshCustomFontsSnapshot();
   return meta;
@@ -557,6 +617,7 @@ export async function removeCustomFont(name: string): Promise<void> {
 
 /** 插件卸载 / 热重载时注销运行时 FontFace（保留 IndexedDB 持久化数据）。 */
 export function disposeCustomFonts(): void {
+  fontEpoch += 1;
   if (typeof document !== 'undefined' && document.fonts) {
     for (const face of loadedFaces.values()) {
       try {

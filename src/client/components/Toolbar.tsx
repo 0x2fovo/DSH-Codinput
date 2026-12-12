@@ -23,7 +23,7 @@
  * 官方事实源（0.2.2 包源码，逐行核对）：
  * - InputBar JSX：`dsh-client-ui-conversation/lib/client.js` L22066-22213；
  * - InputBar.module.css：同文件 CSS（.row/.tools/.modes/.trailing/.add/.primary/
- *   .standardControls/.activity/.trailingActive，逐值见 styles.ts）；
+ *   .standardControls/.activity/.trailingActive，逐值见 styles/composer.ts）；
  * - 按钮语义：`primaryStops = running && subagent===null && !sending && (empty||blocked)`、
  *   `interruptible = running && (continuable || sending && subagent===null)`、
  *   `primaryLabel`、`resolveSubmitMode(busyEnter, running, "enter", steeringAvailable)`
@@ -43,7 +43,7 @@
  * 原语不引依赖，保留等价 `title`/`aria-label`。附件行/编辑器区不动，只动本行。
  */
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type {
   ComposerKeyboard,
   DraftAttachmentId,
@@ -59,15 +59,16 @@ import { ModelMenu } from './ModelMenu';
 import { ModelSlot } from './ModelSlot';
 import { PermissionMenu } from './PermissionMenu';
 import { VoiceActivity } from './VoiceActivity';
-import { InputLeftSlot } from './InputLeftSlot';
-import { InputRightSlot } from './InputRightSlot';
-import { InputSingleSlot } from './InputSlotSeat';
+import { InputSingleSlot, InputSlotSeat } from './InputSlotSeat';
 import { useSlotDeclaration } from './slotEntry';
+import { useSnapshot } from './useSnapshot';
 import { IconPlusOutlineMedium, IconTriangleRightFillRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives';
 
 /** 0.2.2 新增子槽位（官方 InputBar 声明、在其 `.modes` 内渲染）。 */
 const PERMISSION_SLOT = 'conversation.input.permission';
 const PLAN_SLOT = 'conversation.input.plan';
+const LEFT_SLOT = 'conversation.input.left';
+const RIGHT_SLOT = 'conversation.input.right';
 /** 语音座位槽位（0.2.x 起 InputBar 声明；旧宿主可能没有该子槽位）。 */
 const ACTIVITY_SLOT = 'conversation.input.activity';
 
@@ -111,11 +112,13 @@ export interface ToolbarProps {
   onRetry?(): void;
   /** 停止生成（官方 stop：conversation.cancel）。 */
   onStop?(): void;
+  /** 是否处于子智能体会话（用于区分 continuable 子智能体与普通会话的停止钮语义）。 */
+  subagentActive?: boolean;
   /**
-   * 本地草稿镜像（表面在空/命令草稿切换时更新）：纯输入期间宿主草稿是按需
-   * 同步的，按钮形态必须用编辑器里的最新文本判定。
+   * 本地草稿镜像分类（表面在空/普通/命令草稿切换时更新）：纯输入期间宿主草稿是按需
+   * 同步的，按钮形态必须用编辑器里的最新状态判定。
    */
-  draftText?: string;
+  draftKind?: 'empty' | 'plain' | 'command';
   /** 取最新本地草稿（权限草稿交换等需要「当下」文本的回写场景）。 */
   getDraft?(): string;
   /** 任何会让宿主读写草稿的动作（指令菜单等）之前的同步钩子。 */
@@ -128,55 +131,40 @@ function keepFocus(event: React.MouseEvent): void {
 }
 
 /**
- * 官方 `useMenuLauncher((source) => source === "command")` 的插件侧等价：
- * 指令候选菜单是否打开（add 按钮 aria-expanded）。launcher 是可选服务面，
- * 缺席时恒 false，不抛错。
- */
-function useCommandMenuOpen(triggers: InputTriggerController | undefined): boolean {
-  const launcher = triggers?.launcher;
-  const subscribe = useCallback(
-    (fn: () => void) => {
-      if (!launcher || typeof launcher.subscribe !== 'function') return () => {};
-      try {
-        return launcher.subscribe(fn) ?? (() => {});
-      } catch {
-        return () => {};
-      }
-    },
-    [launcher],
-  );
-  const getSnapshot = useCallback((): string | null => {
-    if (!launcher || typeof launcher.getSnapshot !== 'function') return null;
-    try {
-      return launcher.getSnapshot() ?? null;
-    } catch {
-      return null;
-    }
-  }, [launcher]);
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot) === 'command';
-}
-
-/**
  * 官方 `observeControlRow(row)`（0.2.2 `lib/types/client/skeleton/control-row-layout.js`
  * 逐行复刻）：行内放不下时给 row 加 `data-model-compact`（CSS 隐藏模型文字、
  * 显示模型图标）；换行可用所以只有连图标都放不下才 compact。同步测量：
- * 每次通知先清属性再量两段 children + columnGap。
+ * 每次通知先清属性再量两段 children + columnGap，外部事件合批进单帧 rAF。
  */
 function observeControlRow(row: HTMLDivElement | null): (() => void) | undefined {
   if (row === null) return undefined;
+  let raf = 0;
+  let disposed = false;
   const measure = (): void => {
+    raf = 0;
+    if (disposed || !row.isConnected) return;
     row.removeAttribute('data-model-compact');
     const style = getComputedStyle(row);
-    const available = row.getBoundingClientRect().width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    const available =
+      row.getBoundingClientRect().width -
+      (parseFloat(style.paddingLeft) || 0) -
+      (parseFloat(style.paddingRight) || 0);
     const widths = Array.from(row.children, (child) => child.getBoundingClientRect().width).filter((width) => width > 0);
-    const needed = widths.reduce((sum, width) => sum + width, 0) + Math.max(0, widths.length - 1) * parseFloat(style.columnGap);
+    const gap = parseFloat(style.columnGap) || 0;
+    const needed = widths.reduce((sum, width) => sum + width, 0) + Math.max(0, widths.length - 1) * gap;
     row.toggleAttribute('data-model-compact', needed > available);
   };
-  const resize = new ResizeObserver(measure);
-  resize.observe(row);
-  for (const child of row.children) resize.observe(child);
-  const mutation = new MutationObserver(measure);
-  mutation.observe(row, {
+  const schedule = (): void => {
+    if (disposed || raf !== 0) return;
+    raf = window.requestAnimationFrame(measure);
+  };
+  const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(schedule) : null;
+  if (resize) {
+    resize.observe(row);
+    for (const child of row.children) resize.observe(child);
+  }
+  const mutation = typeof MutationObserver === 'function' ? new MutationObserver(schedule) : null;
+  mutation?.observe(row, {
     subtree: true,
     childList: true,
     characterData: true,
@@ -184,12 +172,14 @@ function observeControlRow(row: HTMLDivElement | null): (() => void) | undefined
     attributeFilter: ['hidden'],
   });
   const fonts = document.fonts;
-  fonts?.addEventListener('loadingdone', measure);
+  fonts?.addEventListener('loadingdone', schedule);
   measure();
   return () => {
-    resize.disconnect();
-    mutation.disconnect();
-    fonts?.removeEventListener('loadingdone', measure);
+    disposed = true;
+    if (raf !== 0) window.cancelAnimationFrame(raf);
+    resize?.disconnect();
+    mutation?.disconnect();
+    fonts?.removeEventListener('loadingdone', schedule);
   };
 }
 
@@ -201,11 +191,13 @@ export function Toolbar(props: ToolbarProps): JSX.Element {
   useLayoutEffect(() => observeControlRow(rowRef.current), []);
 
   const attachments: readonly DraftAttachmentId[] = state?.attachmentIds ?? [];
-  // 纯输入期间官方草稿可能滞后：按钮形态以本地镜像为准（见 ToolbarProps.draftText）。
-  const draft = props.draftText ?? state?.draft ?? '';
+  // 纯输入期间官方草稿可能滞后：按钮形态以本地镜像分类为准（见 ToolbarProps.draftKind）。
+  const hostDraft = state?.draft ?? '';
+  const draftKind =
+    props.draftKind ?? (hostDraft.trim() === '' ? 'empty' : hostDraft.trimStart().startsWith('/') ? 'command' : 'plain');
   const phase = state?.phase;
   const sending = phase === 'sending';
-  const empty = draft.trim() === '' && attachments.length === 0;
+  const empty = draftKind === 'empty' && attachments.length === 0;
   /**
    * 官方 `locked` = removed || inert || !live || blocked || parentOffline
    * （插件侧 removed/parentOffline 无信号按 false）：消息动作全锁。
@@ -219,9 +211,13 @@ export function Toolbar(props: ToolbarProps): JSX.Element {
    */
   const modelSeatLocked = disabled === true || !live;
   /** 官方 plainMessageDraft = !empty && phase === "plain" && 非 `/` 命令行。 */
-  const plainMessageDraft = !empty && phase === 'plain' && !draft.trimStart().startsWith('/');
-  /** 官方 interruptible（普通会话：subagent 不适用、continuable=false）= running && sending。 */
-  const interruptible = running === true && sending;
+  const plainMessageDraft = !empty && phase === 'plain' && draftKind !== 'command';
+  /** 官方 interruptible = running && (continuable || sending && subagent===null)。 */
+  const subagentActive = props.subagentActive === true;
+  const continuable = subagentActive && props.steeringAvailable !== false;
+  const interruptible =
+    running === true &&
+    (continuable ? !props.primaryStops : sending && !subagentActive && props.steeringAvailable !== false);
   const primarySubmitMode = props.primarySubmitMode ?? 'queue';
   const primaryLabel = props.primaryStops
     ? tBar('tool.stop')
@@ -242,7 +238,7 @@ export function Toolbar(props: ToolbarProps): JSX.Element {
     setVoiceActive(false);
   }, [sessionId]);
 
-  const commandMenuOpen = useCommandMenuOpen(triggers);
+  const commandMenuOpen = useSnapshot(triggers?.launcher) === 'command';
   // 0.2.2 新槽位声明探测：「已声明无占用者」与「旧宿主未声明」必须分开处理。
   const permissionDeclaration = useSlotDeclaration(PERMISSION_SLOT);
   const planDeclaration = useSlotDeclaration(PLAN_SLOT);
@@ -270,14 +266,14 @@ export function Toolbar(props: ToolbarProps): JSX.Element {
       <PermissionMenu
         sessionId={sessionId}
         actions={actions}
-        currentDraft={draft}
+        currentDraft={state?.draft ?? ''}
         getCurrentDraft={props.getDraft}
         useProjection={useProjection}
         disabled={locked}
         onNotify={onNotify}
       />
     ),
-    [sessionId, actions, draft, props.getDraft, useProjection, locked, onNotify],
+    [sessionId, actions, props.getDraft, useProjection, locked, onNotify],
   );
   // 单值座 owner props 与模型座兜底元素按引用缓存：memo 化的座位组件在连续输入时
   // 不因父组件重渲染而跟着重渲染（否则官方 ModelSelect/PermissionSelect 每键跑一遍）。
@@ -328,7 +324,7 @@ export function Toolbar(props: ToolbarProps): JSX.Element {
         </div>
         {/* 官方左区同构：modes 之后是 renderSlot("conversation.input.left")。 */}
         {state !== undefined && sessionId !== undefined ? (
-          <InputLeftSlot sessionId={sessionId} standard={inputStandard} />
+          <InputSlotSeat slot={LEFT_SLOT} sessionId={sessionId} standard={inputStandard} />
         ) : null}
       </div>
       <div className={voiceActive ? 'dci-trailing dci-trailing-active' : 'dci-trailing'}>
@@ -336,7 +332,7 @@ export function Toolbar(props: ToolbarProps): JSX.Element {
           {/* 官方同款门槛：input === undefined || sessionId === undefined 时
               整个 input.right 座位不渲染（renderSlot 调用点的三元条件）。 */}
           {state !== undefined && sessionId !== undefined ? (
-            <InputRightSlot sessionId={sessionId} standard={inputStandard} />
+            <InputSlotSeat slot={RIGHT_SLOT} sessionId={sessionId} standard={inputStandard} />
           ) : null}
           {/* 官方右区顺序：input.right → input.model。模型座单值槽的第三方
               遮蔽者（如 reasoning-slider / dsh-model-accordion / effort-dial）

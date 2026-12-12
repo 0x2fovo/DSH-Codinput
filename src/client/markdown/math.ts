@@ -13,7 +13,7 @@
  *
  * ## 行内 `$...$` 的防误伤规则（对齐 KaTeX auto-render 思路）
  * - 开 `$` 后不能是空白或另一个 `$`（`$$` 是块级）；
- * - 闭 `$` 前不能是空白/反斜杠（`\$` 是字面量）；
+ * - 闭 `$` 前不能是空白；
  * - 闭 `$` 后不能是数字或 `$`（`$5 and $10` 这类货币文本不会命中）；
  * - 内容不允许换行；转义字符按 `\x` 整体吞掉。
  */
@@ -32,16 +32,31 @@ let katexCssInjected = false;
  * 先落地，我们在 heavyMarkdownStyles 里的 `.dci-md .katex` 覆盖才能生效。
  */
 export function ensureKatexCss(): void {
-  if (katexCssInjected || typeof document === 'undefined') return;
-  katexCssInjected = true;
-  if (document.getElementById(KATEX_STYLE_ID)) return;
+  if (typeof document === 'undefined') return;
   if (typeof katexCss !== 'string' || katexCss === '') return;
+  const existing = document.getElementById(KATEX_STYLE_ID);
+  if (existing) {
+    if (existing.textContent !== katexCss) existing.textContent = katexCss;
+    katexCssInjected = true;
+    return;
+  }
+  if (katexCssInjected && document.getElementById(KATEX_STYLE_ID)) return;
   const style = document.createElement('style');
   style.id = KATEX_STYLE_ID;
   style.textContent = katexCss;
   const pluginStyle = document.getElementById('dsh-codinput-styles');
   if (pluginStyle && pluginStyle.parentNode) pluginStyle.parentNode.insertBefore(style, pluginStyle);
-  else document.head.appendChild(style);
+  else if (document.head) document.head.appendChild(style);
+  else return;
+  katexCssInjected = true;
+}
+
+/** 插件卸载或注销 heavy 扩展时清理内联 KaTeX 样式表。 */
+export function disposeKatexCss(): void {
+  katexCssInjected = false;
+  if (typeof document === 'undefined') return;
+  const el = document.getElementById(KATEX_STYLE_ID);
+  el?.remove();
 }
 
 /* ---------- marked 侧：占位元素 ---------- */
@@ -53,6 +68,9 @@ function placeholder(tex: string, display: boolean): string {
   return `<${tag} class="${className}" data-dci-md-math="${encoded}" data-dci-md-display="${display ? '1' : '0'}"></${tag}>`;
 }
 
+const BLOCK_MATH_SINGLE_LINE = /^ {0,3}\$\$[ \t]*([^\n$]+?)[ \t]*\$\$[ \t]*(?:\n|$)/u;
+const BLOCK_MATH_MULTI_LINE = /^ {0,3}\$\$[ \t]*\n([\s\S]*?)\n {0,3}\$\$[ \t]*(?:\n|$)/u;
+
 /** 块级 `$$ ... $$`（可跨行；要求独占块边界）。 */
 const blockMathExtension: TokenizerAndRendererExtension = {
   name: 'dciBlockMath',
@@ -62,7 +80,7 @@ const blockMathExtension: TokenizerAndRendererExtension = {
     return index < 0 ? undefined : index;
   },
   tokenizer(src: string): Tokens.Generic | undefined {
-    const match = /^\$\$[ \t]*\n?([\s\S]+?)\n?[ \t]*\$\$[ \t]*(?:\n|$)/u.exec(src);
+    const match = BLOCK_MATH_SINGLE_LINE.exec(src) ?? BLOCK_MATH_MULTI_LINE.exec(src);
     if (!match) return undefined;
     const tex = match[1].trim();
     if (tex === '') return undefined;
@@ -82,7 +100,7 @@ const inlineMathExtension: TokenizerAndRendererExtension = {
     return index < 0 ? undefined : index;
   },
   tokenizer(src: string): Tokens.Generic | undefined {
-    const match = /^\$(?![\s$])((?:\\.|[^$\\\n])+?)(?<![\s\\])\$(?![\d$])/u.exec(src);
+    const match = /^\$(?![\s$])((?:\\.|[^$\\\n])+?)(?<!\s)\$(?![\d$])/u.exec(src);
     if (!match) return undefined;
     const tex = match[1];
     if (tex.trim() === '') return undefined;

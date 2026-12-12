@@ -29,7 +29,7 @@ import type {
   TokenizerAndRendererExtension,
   TokenizerThis,
 } from 'marked';
-import { escapeHtml } from './sanitize';
+import { escapeHtml, isHttpImageUrl, isSafeHref } from './sanitize';
 
 /* =====================================================================
  * 脚注：解析前抽取定义 + 渲染态（编号 / 前缀 / 引用计数）
@@ -79,8 +79,9 @@ export function buildFootnotesHtml(
   const prefix = footnoteState?.prefix ?? '';
   const items = definitions.map((def) => {
     const body = renderBlock(def.body);
+    const num = `<span class="dci-md-fnnum">${def.number}.</span>`;
     const back = `<a class="dci-md-fnback" href="#${prefix}fnref-${def.number}" data-dci-fn="back" title="↩">↩</a>`;
-    return `<li id="${prefix}fn-${def.number}" class="dci-md-fnitem">${body}${back}</li>`;
+    return `<li id="${prefix}fn-${def.number}" class="dci-md-fnitem">${num}${body}${back}</li>`;
   });
   return `<section class="dci-md-footnotes" data-dci-footnotes="true"><ol class="dci-md-fnlist">${items.join('')}</ol></section>\n`;
 }
@@ -92,17 +93,17 @@ interface FenceState {
 }
 
 function fenceOpen(line: string): FenceState | null {
-  const m = /^\s{0,3}(`{3,}|~{3,})/u.exec(line);
+  const m = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/u.exec(line);
   if (!m) return null;
   return { ch: m[1][0], len: m[1].length };
 }
 
 function fenceClose(line: string, open: FenceState): boolean {
-  const m = /^\s{0,3}(`{3,}|~{3,})\s*$/u.exec(line);
+  const m = /^ {0,3}(`{3,}|~{3,})[ \t]*$/u.exec(line);
   return m !== null && m[1][0] === open.ch && m[1].length >= open.len;
 }
 
-/** 忽略围栏代码 + 行内代码后的脚注引用顺序（编号 = 首次出现顺序）。 */
+/** 忽略围栏代码 + 行内代码 + 行内注释后的脚注引用顺序（编号 = 首次出现顺序）。 */
 function collectFootnoteRefs(text: string): string[] {
   const ids: string[] = [];
   const seen = new Set<string>();
@@ -117,7 +118,9 @@ function collectFootnoteRefs(text: string): string[] {
       fence = open;
       continue;
     }
-    const masked = line.replace(/`[^`\n]*`/gu, (m) => ' '.repeat(m.length));
+    const masked = line
+      .replace(/(?<!`)(`+)(?!`)[^\n]*?(?<!`)\1(?!`)/gu, (m) => ' '.repeat(m.length))
+      .replace(/%%[^\n]*?%%/gu, (m) => ' '.repeat(m.length));
     const re = /\[\^([^\]\s]+)\]/gu;
     let m: RegExpExecArray | null;
     while ((m = re.exec(masked)) !== null) {
@@ -137,9 +140,10 @@ function collectFootnoteRefs(text: string): string[] {
  * 只识别块首（≤3 空格缩进）的定义行；围栏代码里的 `[^x]:` 不动。
  */
 export function extractFootnotes(source: string): ExtractedFootnotes {
+  const normalized = source.replace(/\r\n?/gu, '\n');
   // 快速路径：全文没有 `[^` 时零拆分、零正则扫描。
-  if (!source.includes('[^')) return { text: source, definitions: [] };
-  const lines = source.split('\n');
+  if (!normalized.includes('[^')) return { text: normalized, definitions: [] };
+  const lines = normalized.split('\n');
   const kept: string[] = [];
   const rawDefs = new Map<string, string>();
   let current: { id: string; lines: string[] } | null = null;
@@ -198,7 +202,7 @@ export function extractFootnotes(source: string): ExtractedFootnotes {
     flush();
     keepPendingBlanks();
   }
-  if (rawDefs.size === 0) return { text: source, definitions: [] };
+  if (rawDefs.size === 0) return { text: normalized, definitions: [] };
   const text = kept.join('\n');
   const definitions: FootnoteDefinition[] = [];
   let number = 0;
@@ -297,6 +301,10 @@ const commentInlineExtension: TokenizerAndRendererExtension = {
 const commentBlockExtension: TokenizerAndRendererExtension = {
   name: 'dciCommentBlock',
   level: 'block',
+  start(src: string): number | undefined {
+    const m = /^ {0,3}%%/mu.exec(src);
+    return m ? m.index : undefined;
+  },
   tokenizer(src: string): Tokens.Generic | undefined {
     // 先查首行前缀再拆分：避免每个普通块都对剩余全文做 O(n) split('\n')。
     const open = /^ {0,3}%%/u.exec(src);
@@ -306,8 +314,9 @@ const commentBlockExtension: TokenizerAndRendererExtension = {
     if (src.slice(open[0].length, nl).includes('%%')) return undefined;
     const closeAt = src.indexOf('%%', nl + 1);
     if (closeAt < 0) return undefined;
-    const lineEnd = src.indexOf('\n', closeAt + 2);
-    const raw = lineEnd < 0 ? src : src.slice(0, lineEnd + 1);
+    const afterClose = src.slice(closeAt + 2);
+    const trailing = /^[ \t]*(?:\n|$)/u.exec(afterClose);
+    const raw = src.slice(0, closeAt + 2 + (trailing ? trailing[0].length : 0));
     return { type: 'dciCommentBlock', raw };
   },
   renderer(): string {
@@ -385,35 +394,38 @@ interface CalloutMeta {
 }
 
 /** Obsidian 官方 callout 类型 + 常见别名；未知类型按 note 家族渲染（标题用原名）。 */
-const CALLOUT_KINDS: Record<string, CalloutMeta> = {
-  note: { label: 'Note', family: 'blue', icon: 'pencil' },
-  abstract: { label: 'Abstract', family: 'blue', icon: 'list' },
-  summary: { label: 'Summary', family: 'blue', icon: 'list' },
-  tldr: { label: 'TL;DR', family: 'blue', icon: 'list' },
-  info: { label: 'Info', family: 'blue', icon: 'info' },
-  todo: { label: 'Todo', family: 'blue', icon: 'check-square' },
-  tip: { label: 'Tip', family: 'green', icon: 'bulb' },
-  hint: { label: 'Hint', family: 'green', icon: 'bulb' },
-  important: { label: 'Important', family: 'amber', icon: 'flame' },
-  success: { label: 'Success', family: 'green', icon: 'check-circle' },
-  check: { label: 'Check', family: 'green', icon: 'check-circle' },
-  done: { label: 'Done', family: 'green', icon: 'check-circle' },
-  question: { label: 'Question', family: 'purple', icon: 'help-circle' },
-  help: { label: 'Help', family: 'purple', icon: 'help-circle' },
-  faq: { label: 'FAQ', family: 'purple', icon: 'help-circle' },
-  warning: { label: 'Warning', family: 'amber', icon: 'alert-triangle' },
-  caution: { label: 'Caution', family: 'amber', icon: 'alert-triangle' },
-  attention: { label: 'Attention', family: 'amber', icon: 'alert-triangle' },
-  danger: { label: 'Danger', family: 'red', icon: 'x-octagon' },
-  error: { label: 'Error', family: 'red', icon: 'x-octagon' },
-  failure: { label: 'Failure', family: 'red', icon: 'x-octagon' },
-  fail: { label: 'Fail', family: 'red', icon: 'x-octagon' },
-  missing: { label: 'Missing', family: 'red', icon: 'x-octagon' },
-  bug: { label: 'Bug', family: 'red', icon: 'x-octagon' },
-  example: { label: 'Example', family: 'purple', icon: 'list' },
-  quote: { label: 'Quote', family: 'gray', icon: 'quote' },
-  cite: { label: 'Cite', family: 'gray', icon: 'quote' },
-};
+const CALLOUT_KINDS: Record<string, CalloutMeta> = Object.assign(
+  Object.create(null) as Record<string, CalloutMeta>,
+  {
+    note: { label: 'Note', family: 'blue', icon: 'pencil' },
+    abstract: { label: 'Abstract', family: 'blue', icon: 'list' },
+    summary: { label: 'Summary', family: 'blue', icon: 'list' },
+    tldr: { label: 'TL;DR', family: 'blue', icon: 'list' },
+    info: { label: 'Info', family: 'blue', icon: 'info' },
+    todo: { label: 'Todo', family: 'blue', icon: 'check-square' },
+    tip: { label: 'Tip', family: 'green', icon: 'bulb' },
+    hint: { label: 'Hint', family: 'green', icon: 'bulb' },
+    important: { label: 'Important', family: 'amber', icon: 'flame' },
+    success: { label: 'Success', family: 'green', icon: 'check-circle' },
+    check: { label: 'Check', family: 'green', icon: 'check-circle' },
+    done: { label: 'Done', family: 'green', icon: 'check-circle' },
+    question: { label: 'Question', family: 'purple', icon: 'help-circle' },
+    help: { label: 'Help', family: 'purple', icon: 'help-circle' },
+    faq: { label: 'FAQ', family: 'purple', icon: 'help-circle' },
+    warning: { label: 'Warning', family: 'amber', icon: 'alert-triangle' },
+    caution: { label: 'Caution', family: 'amber', icon: 'alert-triangle' },
+    attention: { label: 'Attention', family: 'amber', icon: 'alert-triangle' },
+    danger: { label: 'Danger', family: 'red', icon: 'x-octagon' },
+    error: { label: 'Error', family: 'red', icon: 'x-octagon' },
+    failure: { label: 'Failure', family: 'red', icon: 'x-octagon' },
+    fail: { label: 'Fail', family: 'red', icon: 'x-octagon' },
+    missing: { label: 'Missing', family: 'red', icon: 'x-octagon' },
+    bug: { label: 'Bug', family: 'red', icon: 'x-octagon' },
+    example: { label: 'Example', family: 'purple', icon: 'list' },
+    quote: { label: 'Quote', family: 'gray', icon: 'quote' },
+    cite: { label: 'Cite', family: 'gray', icon: 'quote' },
+  },
+);
 
 function calloutMeta(kind: string): CalloutMeta {
   const known = CALLOUT_KINDS[kind];
@@ -427,15 +439,17 @@ interface CalloutToken extends Tokens.Generic {
   kind: string;
   fold: string;
   title: string;
+  titleTokens: Token[];
   tokens: Token[];
 }
 
-const CALLOUT_HEAD = /^ {0,3}>[ \t]?\[!([a-zA-Z][a-zA-Z0-9_-]*)\]([+-]?)[ \t]*(.*)$/u;
+const CALLOUT_HEAD = /^ {0,3}>[ \t]*\[!([a-zA-Z][a-zA-Z0-9_-]*)\]([+-]?)[ \t]*(.*)$/u;
 
 /** `> [!note] 标题` + 后续 `>` 行 → 带图标/配色的 callout 块（`+`/`-` 折叠）。 */
 const calloutExtension: TokenizerAndRendererExtension = {
   name: 'dciCallout',
   level: 'block',
+  childTokens: ['tokens', 'titleTokens'],
   tokenizer(this: TokenizerThis, src: string): Tokens.Generic | undefined {
     // 先仅截取首行做头匹配，避免非 callout 块对全文做 O(n) split('\n')。
     const firstNl = src.indexOf('\n');
@@ -459,6 +473,8 @@ const calloutExtension: TokenizerAndRendererExtension = {
     }
     const raw = src.slice(0, end);
     const body = bodyLines.join('\n');
+    const title = head[3].trim();
+    const titleTokens = title !== '' ? this.lexer.inlineTokens(title, []) : [];
     const prevTop = this.lexer.state.top;
     this.lexer.state.top = true;
     let tokens: Token[];
@@ -467,18 +483,27 @@ const calloutExtension: TokenizerAndRendererExtension = {
     } finally {
       this.lexer.state.top = prevTop;
     }
-    return { type: 'dciCallout', raw, kind: head[1].toLowerCase(), fold: head[2], title: head[3].trim(), tokens } as CalloutToken;
+    return {
+      type: 'dciCallout',
+      raw,
+      kind: head[1].toLowerCase(),
+      fold: head[2],
+      title,
+      titleTokens,
+      tokens,
+    } as CalloutToken;
   },
   renderer(this: RendererThis, token: Tokens.Generic): string {
     const callout = token as CalloutToken;
     const meta = calloutMeta(callout.kind);
-    const label = callout.title !== '' ? callout.title : meta.label;
+    const renderedTitle = callout.titleTokens?.length ? this.parser.parseInline(callout.titleTokens) : '';
+    const labelHtml = renderedTitle !== '' ? renderedTitle : escapeHtml(meta.label);
     const body = this.parser.parse(callout.tokens ?? []);
-    const head = `<span class="dci-md-callout-icon" data-icon="${meta.icon}"></span><span class="dci-md-callout-label">${escapeHtml(label)}</span>`;
+    const head = `<span class="dci-md-callout-icon" data-icon="${meta.icon}"></span><span class="dci-md-callout-label">${labelHtml}</span>`;
     const attrs = `class="dci-md-callout" data-callout="${escapeHtml(callout.kind)}" data-family="${meta.family}"`;
     if (callout.fold === '-' || callout.fold === '+') {
       const open = callout.fold === '+' ? ' open' : '';
-      return `<details ${attrs}${open}><summary class="dci-md-callout-head">${head}</summary><div class="dci-md-callout-body">${body}</div></details>\n`;
+      return `<details ${attrs}${open}><summary class="dci-md-callout-head">${head}<span class="dci-md-callout-chevron"></span></summary><div class="dci-md-callout-body">${body}</div></details>\n`;
     }
     return `<div ${attrs}><div class="dci-md-callout-head">${head}</div><div class="dci-md-callout-body">${body}</div></div>\n`;
   },
@@ -513,9 +538,6 @@ const sessionWireExtension: TokenizerAndRendererExtension = {
  * 顶层渲染器（原始 HTML 转义 / 链接与图片白名单）
  * ===================================================================== */
 
-/** 本管线放行的链接协议（页内锚点给脚注回跳用）。 */
-const SAFE_HREF = /^(?:https?:|mailto:|#)/i;
-
 export const coreRenderer: RendererObject = {
   /**
    * B5（安全）：marked 默认把原始 HTML 原样透传。用户消息是不可信面——
@@ -529,23 +551,25 @@ export const coreRenderer: RendererObject = {
   link({ href, title, tokens }) {
     const text = this.parser.parseInline(tokens ?? []);
     const raw = typeof href === 'string' ? href.trim() : '';
-    if (!SAFE_HREF.test(raw)) return text;
-    const external = /^https?:/i.test(raw);
-    const target = external ? ' target="_blank"' : '';
+    if (!isSafeHref(raw)) return text;
+    const external = isHttpImageUrl(raw);
+    const targetRel = external ? ' target="_blank" rel="noopener noreferrer"' : '';
     const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
-    return `<a href="${escapeHtml(raw)}"${titleAttr}${target} rel="noopener noreferrer">${text}</a>`;
+    return `<a href="${escapeHtml(raw)}"${titleAttr}${targetRel}>${text}</a>`;
   },
   image({ href, title, text }) {
     const rawHref = typeof href === 'string' ? href.trim() : '';
     const rawAlt = typeof text === 'string' ? text : '';
-    // Obsidian 尺寸语法：![alt|300](url) / ![alt|300x200](url)（宽度生效，高度随比例）。
+    // Obsidian 尺寸语法：![alt|300](url) / ![alt|300x200](url)（宽度生效，高度随比例；width >= 1）。
     const sized = /^(.*)\|(\d+)(?:x\d+)?$/u.exec(rawAlt.trim());
-    const altSource = (sized ? sized[1] : rawAlt).trim();
-    const alt = altSource.replace(/\\([\\`*_{}[\]()#+\-.!|>~])/gu, '$1').replace(/[*_`~]/gu, '');
+    const parsedWidth = sized ? Number.parseInt(sized[2], 10) : 0;
+    const hasValidWidth = Number.isSafeInteger(parsedWidth) && parsedWidth >= 1;
+    const altSource = (hasValidWidth ? (sized as RegExpExecArray)[1] : rawAlt).trim();
+    const alt = altSource.replace(/\\([\\`*_{}[\]()#+\-.!|>~])/gu, '$1');
     // 非 http(s) 图片（相对路径 / data: / javascript:）降级为 alt 文本，不留破图。
-    if (!/^https?:\/\//i.test(rawHref)) return escapeHtml(alt);
+    if (!isHttpImageUrl(rawHref)) return escapeHtml(alt);
     const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
-    const width = sized ? ` width="${sized[2]}"` : '';
+    const width = hasValidWidth ? ` width="${parsedWidth}"` : '';
     return `<img src="${escapeHtml(rawHref)}" alt="${escapeHtml(alt)}"${titleAttr}${width} loading="lazy" decoding="async">`;
   },
 };
@@ -573,8 +597,3 @@ export const coreMarkedOptions: MarkedExtension = {
   extensions: coreExtensions,
   renderer: coreRenderer,
 };
-
-/** 渲染期才能确定的脚注状态访问口（供 index.ts 组装 state）。 */
-export function footnoteRenderState(): FootnoteRenderState | null {
-  return footnoteState;
-}

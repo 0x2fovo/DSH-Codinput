@@ -69,7 +69,4 @@ declare module '@deepseek-ai/dsh-client-ui-primitives' {
   export function IconPlusOutlineMedium(props: IconProps): ReactElement;
   export function IconTriangleRightFillRegular(props: IconProps): ReactElement;
   export function IconChevronDownOutlineRegular(props: IconProps): ReactElement;
-
-  /** 移动端/粗指针判定（官方 focus.ts）。 */
-  export function isMobileDevice(): boolean;
 }

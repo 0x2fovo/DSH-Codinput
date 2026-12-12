@@ -29,10 +29,10 @@ import { memo, useMemo } from 'react';
 import type { ReactNode } from 'react';
 import {
   entryId,
-  entryInjectFailed,
   firstComponentEntry,
   listRows,
   renderSlotEntry,
+  resolveSlotInject,
   useSlotEntries,
 } from './slotEntry';
 
@@ -42,18 +42,13 @@ export interface InputSlotSeatProps {
   sessionId: string | undefined;
   /** 宿主下发给本插件条目的 standard props 原样面（见组件头注释）。 */
   standard: Record<string, unknown> | undefined;
-  /**
-   * 镜像时跳过的宿主自带条目 id（可选）：这些条目的 UI 已由 Codinput 自绘面
-   * 顶替，整座镜像会重复（典型：`composer.dock` 的官方 Activity/Usage 胶囊）。
-   */
-  excludeIds?: readonly string[] | undefined;
 }
 
 export const InputSlotSeat = memo(function InputSlotSeat(props: InputSlotSeatProps): JSX.Element | null {
-  const { slot, sessionId, standard, excludeIds } = props;
+  const { slot, sessionId, standard } = props;
   const entries = useSlotEntries(slot);
   // 官方 list 合成：id 首占位去重 + order 升序（entries 快照引用稳定，直接 memo）。
-  const rows = useMemo(() => listRows(entries, excludeIds), [entries, excludeIds]);
+  const rows = useMemo(() => listRows(entries), [entries]);
 
   // 官方同款门槛：无会话不渲染（input.left / input.right 都是 strict session 槽位）。
   if (sessionId === undefined || rows.length === 0) return null;
@@ -104,12 +99,14 @@ export const InputSingleSlot = memo(function InputSingleSlot(props: InputSingleS
 
   // 让位可行性：inject 面必须在宿主 fiber 上下文里才算数（见 slotEntry）。
   // 不可复现时回退调用方给的兜底（permission 用自绘菜单保住旧功能）。
-  if (entryInjectFailed(occupant, sessionId)) return <>{fallback ?? null}</>;
+  const resolvedInject = resolveSlotInject(occupant, sessionId);
+  if (resolvedInject?.failed) return <>{fallback ?? null}</>;
 
   return renderSlotEntry(occupant, `single:${entryId(occupant, 0)}`, {
     sessionId,
     standard,
     ownerProps,
     fallback,
+    resolvedInject,
   });
 });

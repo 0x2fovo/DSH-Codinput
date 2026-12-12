@@ -36,24 +36,31 @@
  */
 
 import { useLayoutEffect, useRef, type RefObject } from 'react';
+import { clamp } from '../util';
+import { subscribeFloatMotion } from './FloatingShell';
 
 /** 浮层与视口边缘的最小间距（与官方 Menu portal / useAnchoredMaxHeight 同值）。 */
-const VIEWPORT_MARGIN = 12;
+export const VIEWPORT_MARGIN = 12;
 /** 浮层与卡片的间距（官方 `.menu` `bottom: calc(100% + 4px)` 同值）。 */
-const CARD_GAP = 4;
+export const CARD_GAP = 4;
 /** `/` `@` 候选菜单的设计高度上限（官方 MenuView MAX_HEIGHT）。 */
-const MENU_MAX_HEIGHT = 400;
+export const MENU_MAX_HEIGHT = 400;
 /** `/model` `/permission` 等 popupSelect 的设计高度上限（官方 PopupSelectView MAX_HEIGHT）。 */
-const POPUP_MAX_HEIGHT = 320;
+export const POPUP_MAX_HEIGHT = 320;
 /** 空间不够、需要压缩时的最小高度（菜单内部滚动）。 */
-const MIN_HEIGHT = 120;
+export const MIN_HEIGHT = 120;
 /** 左/右侧位的宽度上限（与旧 SlashMenu 一致，过宽会盖住对话区大半）。 */
-const SIDE_MAX_WIDTH = 360;
+export const SIDE_MAX_WIDTH = 360;
 /** 左/右侧位可接受的最小宽度（低于此值视为该侧放不下）。 */
-const SIDE_MIN_WIDTH = 180;
+export const SIDE_MIN_WIDTH = 180;
+
+export interface ViewportSize {
+  vw: number;
+  vh: number;
+}
 
 /** 菜单相对宿主的几何（均为视口坐标 / px）。 */
-interface OverlayPlacement {
+export interface OverlayPlacement {
   left: number;
   top: number;
   width: number;
@@ -61,7 +68,7 @@ interface OverlayPlacement {
 }
 
 /** 内容自然高度：宽位（卡片宽）与窄位（<= 360）分别测量。 */
-interface NaturalHeights {
+export interface NaturalHeights {
   wide: number;
   side: number;
   wideWidth: number;
@@ -69,7 +76,15 @@ interface NaturalHeights {
   cap: number;
 }
 
-interface CardRect {
+interface NaturalCache {
+  wide: number;
+  side: number | null;
+  wideWidth: number;
+  sideWidth: number;
+  cap: number;
+}
+
+export interface CardRect {
   left: number;
   top: number;
   right: number;
@@ -78,9 +93,9 @@ interface CardRect {
   height: number;
 }
 
-type Side = 'top' | 'bottom' | 'left' | 'right';
+export type Side = 'top' | 'bottom' | 'left' | 'right';
 
-interface Candidate {
+export interface Candidate {
   side: Side;
   space: number;
   fits: boolean;
@@ -88,29 +103,24 @@ interface Candidate {
   placement: OverlayPlacement;
 }
 
-function clampNumber(value: number, lo: number, hi: number): number {
-  return Math.min(hi, Math.max(lo, value));
-}
-
 /** 内容自然高度按设计上限封顶。 */
 function capNatural(value: number, cap: number): number {
-  return Math.round(clampNumber(value, 1, cap));
+  return Math.round(clamp(value, 1, cap));
 }
 
 /** 上下位高度：够放自然高度就用自然高度；不够压到该侧空间（不低于 MIN_HEIGHT）。 */
 function verticalHeight(space: number, wanted: number): number {
   if (wanted <= space) return Math.round(wanted);
-  return Math.round(clampNumber(space, MIN_HEIGHT, wanted));
+  return Math.round(clamp(space, MIN_HEIGHT, wanted));
 }
 
-/** 官方条目自身按「包含块顶边」定位；这里按测量结果算四向候选位。 */
-function buildCandidates(card: CardRect, natural: NaturalHeights): Candidate[] {
-  const vw = window.innerWidth;
-  const vh = window.innerHeight;
+/** 官方条目自身按「包含块顶边」定位；这里按测量结果算四向候选位（纯函数，视口注入）。 */
+export function buildCandidates(card: CardRect, natural: NaturalHeights, vp: ViewportSize): Candidate[] {
+  const { vw, vh } = vp;
   const margin = VIEWPORT_MARGIN;
   const gap = CARD_GAP;
-  const wideWidth = Math.round(clampNumber(card.width, 1, Math.max(1, vw - margin * 2)));
-  const alignedLeft = Math.round(clampNumber(card.left, margin, Math.max(margin, vw - margin - wideWidth)));
+  const wideWidth = Math.round(clamp(card.width, 1, Math.max(1, vw - margin * 2)));
+  const alignedLeft = Math.round(clamp(card.left, margin, Math.max(margin, vw - margin - wideWidth)));
   const topSpace = card.top - gap - margin;
   const bottomSpace = vh - card.bottom - gap - margin;
   const sideSpace = Math.max(0, vh - margin * 2);
@@ -131,7 +141,7 @@ function buildCandidates(card: CardRect, natural: NaturalHeights): Candidate[] {
   const rightWidth = Math.round(sideWidth(rightSpace));
   /** 左/右侧位的顶边对齐卡片顶，再夹进视口。 */
   const sideTop = (height: number): number =>
-    Math.round(clampNumber(card.top, margin, Math.max(margin, vh - margin - height)));
+    Math.round(clamp(card.top, margin, Math.max(margin, vh - margin - height)));
 
   return [
     {
@@ -180,25 +190,24 @@ function buildCandidates(card: CardRect, natural: NaturalHeights): Candidate[] {
  * 退到空间最大的一侧并压缩高度。菜单最终夹进视口；宿主 top = 菜单底边 +
  * CARD_GAP（官方条目自身以宿主顶边为底边锚点向上长）。
  */
-function choosePlacement(card: CardRect, natural: NaturalHeights): OverlayPlacement & { side: Side } {
-  const vw = window.innerWidth;
-  const vh = window.innerHeight;
+export function choosePlacement(card: CardRect, natural: NaturalHeights, vp: ViewportSize): OverlayPlacement & { side: Side } {
+  const { vw, vh } = vp;
   const margin = VIEWPORT_MARGIN;
-  const candidates = buildCandidates(card, natural);
+  const candidates = buildCandidates(card, natural, vp);
   const fitting = candidates.filter((candidate) => candidate.fits);
   const pool = fitting.length > 0 ? fitting : candidates;
   let best = pool[0];
   for (const candidate of pool) if (candidate.space > best.space) best = candidate;
 
-  const width = Math.round(clampNumber(best.placement.width, 1, Math.max(1, vw - margin * 2)));
-  const maxHeight = Math.round(clampNumber(best.placement.maxHeight, 1, Math.max(1, vh - margin * 2)));
+  const width = Math.round(clamp(best.placement.width, 1, Math.max(1, vw - margin * 2)));
+  const maxHeight = Math.round(clamp(best.placement.maxHeight, 1, Math.max(1, vh - margin * 2)));
   const left = Math.round(
-    clampNumber(best.placement.left, margin, Math.max(margin, vw - margin - width)),
+    clamp(best.placement.left, margin, Math.max(margin, vw - margin - width)),
   );
   // 官方条目向上长：菜单顶边 = 宿主 top - CARD_GAP - maxHeight；先夹 menuTop，
   // 再反推宿主 top，保证菜单整体在视口内。
   const menuTop = Math.round(
-    clampNumber(best.menuTop, margin, Math.max(margin, vh - margin - maxHeight)),
+    clamp(best.menuTop, margin, Math.max(margin, vh - margin - maxHeight)),
   );
   return { left, top: menuTop + maxHeight + CARD_GAP, width, maxHeight, side: best.side };
 }
@@ -265,10 +274,32 @@ function samePlacement(a: OverlayPlacement | null, b: OverlayPlacement): boolean
 }
 
 /**
+ * 悬浮 / 侧栏容器里若有 transform 类祖先，fixed 的包含块不再是视口；
+ * 实测落点与目标视口坐标的偏差并回补（两次不动点修正收敛到亚像素精度）。
+ */
+function applyFixedPosition(host: HTMLElement, targetLeft: number, targetTop: number): void {
+  let appliedLeft = targetLeft;
+  let appliedTop = targetTop;
+  host.style.left = `${appliedLeft}px`;
+  host.style.top = `${appliedTop}px`;
+  for (let pass = 0; pass < 2; pass += 1) {
+    const rect = host.getBoundingClientRect();
+    const dx = Math.round(rect.left - targetLeft);
+    const dy = Math.round(rect.top - targetTop);
+    if (Math.abs(dx) < 1 && Math.abs(dy) < 1) break;
+    appliedLeft -= dx;
+    appliedTop -= dy;
+    host.style.left = `${appliedLeft}px`;
+    host.style.top = `${appliedTop}px`;
+  }
+}
+
+/**
  * 自适应 overlay 宿主（float / side 形态用，普通形态不调用/不启用）。
  *
- * 宿主打开官方 overlay 条目后逐帧量卡片矩形：卡片被拖动、窗口/侧栏尺寸变化、
- * 菜单内容变化都会重算四向选位；几何直接写宿主内联样式，不触发 React 重渲染。
+ * 事件驱动重算（MutationObserver + ResizeObserver(card, entry) +
+ * window resize/scroll + subscribeFloatMotion），静止期零 60fps rAF 轮询；
+ * 几何直接写宿主内联样式，不触发 React 重渲染。
  *
  * @param hostRef 官方 overlay 座位锚点（`.dci-overlay-anchor`）。
  * @param cardRef 卡片元素（`.dci-card`）：定位锚与避让区。
@@ -279,10 +310,10 @@ export function useAdaptiveOverlayHost(
   cardRef: RefObject<HTMLElement | null>,
   enabled: boolean,
 ): void {
-  /** 最近一次落地的几何（避免每帧重复写样式）。 */
+  /** 最近一次落地的几何（避免重复写样式）。 */
   const appliedRef = useRef<OverlayPlacement | null>(null);
   /** 内容自然高度缓存：内容/宽度不变时复用。 */
-  const naturalRef = useRef<NaturalHeights | null>(null);
+  const naturalRef = useRef<NaturalCache | null>(null);
   const modeRef = useRef<'dd' | 'plain' | 'idle'>('idle');
 
   useLayoutEffect(() => {
@@ -298,7 +329,10 @@ export function useAdaptiveOverlayHost(
 
     let frame = 0;
     let disposed = false;
-    let observer: MutationObserver | null = null;
+    let observedCard: HTMLElement | null = null;
+    let observedEntry: HTMLElement | null = null;
+    let mutationObserver: MutationObserver | null = null;
+    let resizeObserver: ResizeObserver | null = null;
 
     const setMode = (mode: 'dd' | 'plain' | 'idle'): void => {
       if (modeRef.current === mode) return;
@@ -307,57 +341,70 @@ export function useAdaptiveOverlayHost(
       else host.dataset.mode = mode;
     };
 
-    /** 每一次测量/落位：返回 true = 还有官方条目在渲染，需要继续逐帧跟随。 */
-    const recalc = (): boolean => {
-      if (disposed) return false;
+    const syncObserved = (card: HTMLElement | null, entry: HTMLElement | null): void => {
+      if (!resizeObserver) return;
+      if (observedCard !== card) {
+        if (observedCard) resizeObserver.unobserve(observedCard);
+        observedCard = card;
+        if (observedCard) resizeObserver.observe(observedCard);
+      }
+      if (observedEntry !== entry) {
+        if (observedEntry) resizeObserver.unobserve(observedEntry);
+        observedEntry = entry;
+        if (observedEntry) resizeObserver.observe(observedEntry);
+      }
+    };
+
+    const recalc = (): void => {
+      if (disposed) return;
       const card = cardRef.current;
-      const children = Array.from(host.children) as HTMLElement[];
+      const children = Array.from(host.children).filter(
+        (child): child is HTMLElement => child instanceof HTMLElement,
+      );
       const entry = children.find((child) => isDropdownEntry(child)) ?? null;
+      syncObserved(card, entry);
+
       if (entry === null) {
         if (children.length === 0) {
-          // 座位为空（无官方条目/都渲染 null）：隐藏，等 MutationObserver 唤醒。
           setMode('idle');
           resetHost(host);
           delete host.dataset.placement;
           appliedRef.current = null;
-          return false;
+          return;
         }
         // 非下拉条目（固定/portal 弹窗，或第三方自定义绝对定位浮层）：不参与
-        // 自适应选位，但宿主保持在「官方 in-card 锚点」处（卡片顶边、卡片宽），
-        // 这样相对包含块解析的绝对定位条目仍按官方语义落位（不能被挪到视口原点）。
+        // 自适应选位，但宿主保持在「官方 in-card 锚点」处（卡片顶边、卡片宽）。
         setMode('plain');
         delete host.dataset.placement;
-        let followCard = false;
         for (const child of children) {
           child.removeAttribute('data-dci-overlay-dd');
-          if (window.getComputedStyle(child).position === 'absolute') followCard = true;
         }
         const plainCard = card === null ? null : card.getBoundingClientRect();
         if (plainCard !== null && plainCard.width >= 1 && plainCard.height >= 1) {
-          host.style.left = `${Math.round(plainCard.left)}px`;
-          host.style.top = `${Math.round(plainCard.top)}px`;
           host.style.width = `${Math.round(plainCard.width)}px`;
+          host.style.visibility = 'visible';
+          applyFixedPosition(host, Math.round(plainCard.left), Math.round(plainCard.top));
         } else {
           host.style.left = '0px';
           host.style.top = '0px';
           host.style.width = '0px';
+          host.style.visibility = 'visible';
         }
-        host.style.visibility = 'visible';
         appliedRef.current = null;
-        // 只有「相对包含块定位」的条目需要逐帧跟随卡片；纯 fixed/portal 弹窗
-        // （反馈、风险确认等）不需要 60fps 循环，等 MutationObserver 唤醒即可。
-        return followCard;
+        return;
       }
+
       if (!card) {
+        for (const child of children) child.removeAttribute('data-dci-overlay-dd');
         setMode('idle');
         resetHost(host);
         appliedRef.current = null;
-        return true;
+        return;
       }
       const cardRect = card.getBoundingClientRect();
       if (cardRect.width < 1 || cardRect.height < 1) {
         host.style.visibility = 'hidden';
-        return true;
+        return;
       }
       setMode('dd');
       // 官方 max-height 的 `!important` 覆盖只作用于下拉条目本身：给当前条目
@@ -366,26 +413,35 @@ export function useAdaptiveOverlayHost(
         if (child === entry) child.setAttribute('data-dci-overlay-dd', '');
         else child.removeAttribute('data-dci-overlay-dd');
       }
+
+      const vp: ViewportSize = { vw: window.innerWidth, vh: window.innerHeight };
       const cap = designCap(entry);
-      const wideWidth = Math.min(cardRect.width, window.innerWidth - VIEWPORT_MARGIN * 2);
+      const wideWidth = Math.min(cardRect.width, vp.vw - VIEWPORT_MARGIN * 2);
       const sideWidth = Math.min(wideWidth, SIDE_MAX_WIDTH);
-      const cached = naturalRef.current;
-      let natural: NaturalHeights;
-      if (
-        cached !== null
-        && cached.cap === cap
-        && Math.abs(cached.wideWidth - wideWidth) < 1
-        && Math.abs(cached.sideWidth - sideWidth) < 1
-      ) {
-        natural = cached;
-      } else {
+      let cached = naturalRef.current;
+      if (cached === null || cached.cap !== cap || Math.abs(cached.wideWidth - wideWidth) >= 1) {
         const wide = measureNaturalHeight(host, entry, wideWidth, cap);
-        const side = Math.abs(sideWidth - wideWidth) < 1
-          ? wide
-          : measureNaturalHeight(host, entry, sideWidth, cap);
-        natural = { wide, side, wideWidth, sideWidth, cap };
-        naturalRef.current = natural;
+        cached = { wide, side: null, wideWidth, sideWidth, cap };
+        naturalRef.current = cached;
       }
+      const topSpace = cardRect.top - CARD_GAP - VIEWPORT_MARGIN;
+      const bottomSpace = vp.vh - cardRect.bottom - CARD_GAP - VIEWPORT_MARGIN;
+      const fitsTopOrBottom = Math.min(cached.wide, cap) <= topSpace || Math.min(cached.wide, cap) <= bottomSpace;
+      let sideHeight = cached.side;
+      if (!fitsTopOrBottom && (sideHeight === null || Math.abs(cached.sideWidth - sideWidth) >= 1)) {
+        sideHeight = Math.abs(sideWidth - wideWidth) < 1
+          ? cached.wide
+          : measureNaturalHeight(host, entry, sideWidth, cap);
+        cached = { ...cached, side: sideHeight, sideWidth };
+        naturalRef.current = cached;
+      }
+      const natural: NaturalHeights = {
+        wide: cached.wide,
+        side: sideHeight ?? cached.wide,
+        wideWidth: cached.wideWidth,
+        sideWidth,
+        cap,
+      };
       const placement = choosePlacement(
         {
           left: cardRect.left,
@@ -396,41 +452,21 @@ export function useAdaptiveOverlayHost(
           height: cardRect.height,
         },
         natural,
+        vp,
       );
       if (!samePlacement(appliedRef.current, placement)) {
         appliedRef.current = placement;
-        // 诊断/验收口：当前选位方向（top/bottom/left/right）。
         host.dataset.placement = placement.side;
-        host.style.left = `${placement.left}px`;
-        host.style.top = `${placement.top}px`;
         host.style.width = `${placement.width}px`;
         host.style.setProperty('--dci-overlay-maxh', `${placement.maxHeight}px`);
         host.style.visibility = 'visible';
-        // 悬浮 / 侧栏容器里若有 transform 类祖先，fixed 的包含块不再是视口；
-        // 实测落点与目标视口坐标的偏差并回补（不依赖祖先结构，零配置）。
-        // 3D 透视旋转下局部与视口坐标存在轻微缩放因子（cos θ），做两次不动点
-        // 修正即可收敛到亚像素精度。
-        let appliedLeft = placement.left;
-        let appliedTop = placement.top;
-        for (let pass = 0; pass < 2; pass += 1) {
-          const rect = host.getBoundingClientRect();
-          const dx = Math.round(rect.left - placement.left);
-          const dy = Math.round(rect.top - placement.top);
-          if (Math.abs(dx) < 1 && Math.abs(dy) < 1) break;
-          appliedLeft -= dx;
-          appliedTop -= dy;
-          host.style.left = `${appliedLeft}px`;
-          host.style.top = `${appliedTop}px`;
-        }
+        applyFixedPosition(host, placement.left, placement.top);
       }
-      return true;
     };
 
     const tick = (): void => {
       frame = 0;
-      if (disposed) return;
-      const occupied = recalc();
-      if (occupied) frame = window.requestAnimationFrame(tick);
+      recalc();
     };
     const schedule = (): void => {
       if (disposed || frame !== 0) return;
@@ -442,21 +478,34 @@ export function useAdaptiveOverlayHost(
       schedule();
     };
 
-    observer = typeof MutationObserver === 'function'
+    resizeObserver = typeof ResizeObserver === 'function'
+      ? new ResizeObserver((entries) => {
+          if (entries.some((e) => e.target === observedEntry)) naturalRef.current = null;
+          schedule();
+        })
+      : null;
+    mutationObserver = typeof MutationObserver === 'function'
       ? new MutationObserver(invalidate)
       : null;
-    observer?.observe(host, { childList: true, subtree: true });
+    mutationObserver?.observe(host, { childList: true, subtree: true });
     window.addEventListener('resize', invalidate);
+    window.addEventListener('scroll', schedule, true);
+    const unsubscribeFloat = subscribeFloatMotion(schedule);
     resetHost(host);
-    // 首次挂载：官方条目可能已经渲染（形态切换时菜单可能正开着），立即排一帧。
     schedule();
 
     return () => {
       disposed = true;
       if (frame !== 0) window.cancelAnimationFrame(frame);
       frame = 0;
-      observer?.disconnect();
+      resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
+      unsubscribeFloat();
       window.removeEventListener('resize', invalidate);
+      window.removeEventListener('scroll', schedule, true);
+      for (const child of Array.from(host.children)) {
+        child.removeAttribute('data-dci-overlay-dd');
+      }
       host.removeAttribute('data-mode');
       delete host.dataset.placement;
       // 还原普通形态时不残留内联定位样式与高度变量。

@@ -16,10 +16,10 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
-import type { SessionStandard, SidebarTabInfo, SlotRegisterOptions } from './host-types';
+import type { ContinueState, InputState, SessionStandard, SidebarTabInfo, SlotRegisterOptions, UseProjection } from './host-types';
 import { claimSidebarInput, subscribeSidebarTabClose, useSidebarCarryOwner, useSidebarInputCarried, type SidebarCarry } from './sideinput';
 import { useBarInjected } from './barinject';
-import { useContinueState } from './continuation';
+import { useContinueState, useSessionStatus, type SessionSelectorHook } from './continuation';
 import { loadPrefs, savePrefs, usePref, type CodinputPrefs } from './prefs';
 import { captureChatFlip } from './float-flip';
 import { diagError, diagWindow } from './diag';
@@ -32,6 +32,7 @@ export const SIDEBAR_TAB_ID = 'dsh-codinput';
 export const SIDEBAR_TAB_KIND = 'codinput';
 
 const selectEnabled = (p: CodinputPrefs): boolean => p.enabled;
+const selectIdentity = (s: InputState): InputState => s;
 
 /** 第一段：标签类型定义（页面型：无 patterns，经指南页打开）。 */
 export function sidebarTabDefinition(): Record<string, unknown> {
@@ -85,8 +86,8 @@ export function sidebarTitleRegistration(): { options: SlotRegisterOptions; comp
   };
 }
 
-export function SidebarCodinputTitle(props: { useTabInfo?: () => SidebarTabInfo }): JSX.Element {
-  const title = props.useTabInfo?.().tab.title ?? 'Codinput';
+function SidebarCodinputTitleWithInfo(props: { useTabInfo: () => SidebarTabInfo }): JSX.Element {
+  const title = props.useTabInfo().tab.title ?? 'Codinput';
   return (
     <>
       <IconBrandLogo size={16} />
@@ -95,37 +96,38 @@ export function SidebarCodinputTitle(props: { useTabInfo?: () => SidebarTabInfo 
   );
 }
 
-/**
- * session 槽位标准 props 直达官方输入机。useTabInfo 是槽位声明的注入
- * hook（宿主按 use<Name> 约定随 props 下发，缺席说明宿主形状漂移——
- * 此时按 visible=false 处理，退回「不隐藏主输入」的旧行为）。
- * useTabInfo 内部订阅 dockkit store，展开/激活/浮动变化都会重渲染。
- */
-export function SidebarCodinputBody(props: SessionStandard & { useTabInfo?: () => SidebarTabInfo }): JSX.Element {
-  const { sessionId, useInput, inputActions, useProjection, useSession, useTabInfo } = props;
-  const state = useInput((s) => s);
+export function SidebarCodinputTitle(props: { useTabInfo?: () => SidebarTabInfo }): JSX.Element {
+  if (typeof props.useTabInfo === 'function') {
+    return <SidebarCodinputTitleWithInfo useTabInfo={props.useTabInfo} />;
+  }
+  return (
+    <>
+      <IconBrandLogo size={16} />
+      Codinput
+    </>
+  );
+}
+
+type SidebarBodyProps = SessionStandard & { useTabInfo?: () => SidebarTabInfo };
+
+function SidebarCodinputView(
+  props: SidebarBodyProps & {
+    info: SidebarTabInfo | undefined;
+    running: boolean;
+    steeringAvailable: boolean;
+    continueState: ContinueState | undefined;
+    barInjected: ReturnType<typeof useBarInjected>;
+  },
+): JSX.Element {
+  const { sessionId, useInput, inputActions, useProjection, info, running, steeringAvailable, continueState, barInjected } = props;
+  const state = useInput(selectIdentity);
   // conversation.input.left/.right 第三方条目的 standard props 原样面（本条目
   // kit 减去注入的 useTabInfo；见 components/InputSlotSeat）。
-  const inputStandard = useStableKit(props as unknown as Record<string, unknown>, ['useTabInfo']);
-  // 会话运行中：侧栏形态的主按钮同样变停止（官方同款）。
-  const running = useSession ? useSession((s: unknown) => (s as { running?: boolean } | undefined)?.running) === true : false;
-  const steeringAvailable = useSession
-    ? useSession((s: unknown) => {
-        const subagent = (s as { subagent?: { address?: { mode?: unknown } } | null } | undefined)?.subagent ?? null;
-        return subagent === null || subagent.address?.mode === 'continuable';
-      }) !== false
-    : true;
-  // rc.3「继续生成 / 重试」与文档级粘贴路由：侧栏树拿不到 bar 条目注入面，
-  // 经 barinject 取遮蔽条目转存的同一份（官方只注入 bar 条目，见 barinject.ts）。
-  // 开标签即启用时 bar 条目可能晚于本 body 挂载：useBarInjected 订阅变化后重取。
-  const barInjected = useBarInjected(sessionId);
+  const inputStandard = useStableKit(props as unknown as Record<string, unknown>, ['useTabInfo', 'info', 'running', 'steeringAvailable', 'continueState', 'barInjected']);
   // 首帧承载判定：claim 在 effect 里才生效，本 body 先渲染时 carried=false。
   // 不先挂编辑面，避免与尚未卸载的主输入面出现一帧「双 EditorPane / 双 fileIntake」。
   const carried = useSidebarInputCarried(sessionId);
-  const continueState = useContinueState({ retry: barInjected?.retry, useProjection, useSession });
   useT();
-  // 注入 hook 的有无逐渲染稳定（渲染器 useMemo 绑定），条件调用合规。
-  const info = useTabInfo ? useTabInfo() : undefined;
   const visible = info?.tab.visible === true;
   const expanded = info?.sidebar.expanded === true;
 
@@ -160,10 +162,7 @@ export function SidebarCodinputBody(props: SessionStandard & { useTabInfo?: () =
   // 打开标签即启用：body 挂载（首次激活/重载后激活/关掉重开）时若接管
   // 未开，直接开启——用户点开这个标签就是要用它。body 在 keepMounted 下
   // 常驻，/codinput 退出后不会重挂，不会把退出顶回去。
-  const bootRef = useRef(false);
   useEffect(() => {
-    if (bootRef.current) return;
-    bootRef.current = true;
     if (!loadPrefs().enabled) savePrefs({ enabled: true });
   }, []);
 
@@ -171,17 +170,19 @@ export function SidebarCodinputBody(props: SessionStandard & { useTabInfo?: () =
   // enabled 为前提；可见性与侧栏展开态随后续渲染实时上报（小球据此
   // 判断「已收起」）。
   const carryRef = useRef<SidebarCarry | null>(null);
-  const [token, setToken] = useState(0);
+  const [tokenState, setTokenState] = useState<{ sessionId: string; token: number }>({ sessionId, token: 0 });
+  const token = tokenState.sessionId === sessionId ? tokenState.token : 0;
   useEffect(() => {
     if (!enabled) return;
     captureChatFlip(null, sessionId);
     const carry = claimSidebarInput(sessionId, { visible, expanded });
     carryRef.current = carry;
-    setToken(carry.token);
+    setTokenState({ sessionId, token: carry.token });
     return () => {
       captureChatFlip(null, sessionId);
       carryRef.current = null;
       carry.release();
+      setTokenState({ sessionId, token: 0 });
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId, enabled]);
@@ -212,15 +213,7 @@ export function SidebarCodinputBody(props: SessionStandard & { useTabInfo?: () =
   }
 
   return (
-    <div
-      style={{
-        position: 'absolute',
-        inset: 0,
-        minHeight: 0,
-        display: 'flex',
-        flexDirection: 'column',
-      }}
-    >
+    <div className="dci-side-body">
       <CodinputSurface
         sessionId={sessionId}
         state={state}
@@ -232,8 +225,64 @@ export function SidebarCodinputBody(props: SessionStandard & { useTabInfo?: () =
         continueState={continueState}
         registerFileIntake={barInjected?.registerFileIntake}
         occurrence={barInjected?.occurrence}
+        disabled={barInjected?.disabled}
+        blocked={barInjected?.blocked}
+        placeholder={barInjected?.placeholder}
         side={true}
       />
     </div>
+  );
+}
+
+function SidebarCodinputFull(
+  props: SidebarBodyProps & {
+    useSession: SessionSelectorHook;
+    useProjection: UseProjection;
+    useTabInfo: () => SidebarTabInfo;
+  },
+): JSX.Element {
+  const barInjected = useBarInjected(props.sessionId);
+  const { running, steeringAvailable } = useSessionStatus(props.useSession);
+  const continueState = useContinueState({
+    retry: barInjected?.retry,
+    useProjection: props.useProjection,
+    useSession: props.useSession,
+  });
+  const info = props.useTabInfo();
+  return (
+    <SidebarCodinputView
+      {...props}
+      info={info}
+      running={running}
+      steeringAvailable={steeringAvailable}
+      continueState={continueState}
+      barInjected={barInjected}
+    />
+  );
+}
+
+/**
+ * session 槽位标准 props 直达官方输入机。按能力边界拆分子组件，确保所有
+ * Hook（useSession / useProjection / useTabInfo）在各自挂载树内无条件调用。
+ */
+export function SidebarCodinputBody(props: SidebarBodyProps): JSX.Element {
+  const { useSession, useProjection, useTabInfo } = props;
+  if (typeof useSession === 'function' && typeof useProjection === 'function' && typeof useTabInfo === 'function') {
+    return <SidebarCodinputFull {...props} useSession={useSession} useProjection={useProjection} useTabInfo={useTabInfo} />;
+  }
+  return <SidebarCodinputFallback {...props} />;
+}
+
+function SidebarCodinputFallback(props: SidebarBodyProps): JSX.Element {
+  const barInjected = useBarInjected(props.sessionId);
+  return (
+    <SidebarCodinputView
+      {...props}
+      info={undefined}
+      running={false}
+      steeringAvailable={true}
+      continueState={undefined}
+      barInjected={barInjected}
+    />
   );
 }

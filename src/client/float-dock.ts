@@ -6,6 +6,8 @@
  * 视觉反馈完全同源，同时便于在单测里直接覆盖所有边界情形。
  */
 
+import { clamp } from './util';
+
 export interface DockRect {
   left: number;
   right: number;
@@ -41,23 +43,22 @@ const VISUAL_MAX_WIDTH = 760;
 const VISUAL_MIN_WIDTH = 220;
 const VISUAL_HEIGHT = 124;
 
-function clamp(v: number, lo: number, hi: number): number {
-  return Math.min(hi, Math.max(lo, v));
-}
-
 /**
  * 底部归位命中区（与既有悬浮归位及探针 D3 契约逐值一致）：
  * - 纵向：底部向上 300px；
  * - 横向：以 `[data-composer-seat]` 为基准左右各扩 40px（缺失时取整视口）。
  */
 export function computeDockZone(seatRect: DockRect | null, vw: number, vh: number): DockRect {
-  const safeW = Math.max(1, vw);
-  const safeH = Math.max(1, vh);
-  const bottom = Math.min(safeH, (seatRect?.bottom ?? safeH) + DOCK_BOTTOM_PAD);
+  const safeW = Number.isFinite(vw) ? Math.max(1, vw) : 1;
+  const safeH = Number.isFinite(vh) ? Math.max(1, vh) : 1;
+  const seatLeft = seatRect !== null && Number.isFinite(seatRect.left) ? seatRect.left : 0;
+  const seatRight = seatRect !== null && Number.isFinite(seatRect.right) ? seatRect.right : safeW;
+  const seatBottom = seatRect !== null && Number.isFinite(seatRect.bottom) ? seatRect.bottom : safeH;
+  const bottom = Math.min(safeH, seatBottom + DOCK_BOTTOM_PAD);
   const top = Math.max(0, bottom - DOCK_ZONE_HEIGHT);
   return {
-    left: (seatRect?.left ?? 0) - DOCK_SIDE_SLOP,
-    right: (seatRect?.right ?? safeW) + DOCK_SIDE_SLOP,
+    left: seatLeft - DOCK_SIDE_SLOP,
+    right: seatRight + DOCK_SIDE_SLOP,
     top,
     bottom,
   };
@@ -80,10 +81,11 @@ export function computeDockVisualBox(
   vh: number,
   statsTop?: number | null,
 ): DockVisualBox {
-  const safeW = Math.max(1, vw);
-  const safeH = Math.max(1, vh);
-  const colLeft = seatRect ? clamp(seatRect.left, 0, safeW) : 0;
-  const colRight = seatRect ? clamp(seatRect.right, colLeft, safeW) : safeW;
+  const safeW = Number.isFinite(vw) ? Math.max(1, vw) : 1;
+  const safeH = Number.isFinite(vh) ? Math.max(1, vh) : 1;
+  const hasSeat = seatRect !== null && Number.isFinite(seatRect.left) && Number.isFinite(seatRect.right);
+  const colLeft = hasSeat ? clamp(seatRect.left, 0, safeW) : 0;
+  const colRight = hasSeat ? clamp(seatRect.right, colLeft, safeW) : safeW;
   const colWidth = Math.max(0, colRight - colLeft);
   const maxAllowedW = Math.max(1, safeW - VISUAL_MARGIN * 2);
   const preferredW = colWidth > 0 ? Math.min(VISUAL_MAX_WIDTH, Math.max(VISUAL_MIN_WIDTH, colWidth - VISUAL_MARGIN * 2)) : VISUAL_MAX_WIDTH;

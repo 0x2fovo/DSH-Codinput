@@ -13,11 +13,11 @@
 //   `virtual:katex-css`，其中 20 个 woff2 字体全部内联为 data URI、woff/ttf 回退项
 //   删除 → 运行时零网络请求（离线可用）。替换或残留引用会直接让构建失败。
 // - mermaid-trim：构建期把未内置图类型 stub 成 `diagram = undefined`，并动态定位
-//   mermaid.core chunks 中携带 ELK/cose 布局开关 `...true ? [` 的唯一 chunk（不写死
-//   版本哈希文件名），替换为 `...false ? [` 移除 ELK/cose-bilkent 布局 loader（省 ~2MB）。
+//   mermaid.core chunks 中携带 `elkLayoutLoaders` 与开关 `...true ? [` 的唯一 chunk
+//   （不写死版本哈希文件名），替换为 `...false ? [` 移除 ELK/cose-bilkent 布局 loader（省 ~2MB）。
 // - css-template-minify：发布构建时用 esbuild CSS 压缩器裁剪内联 CSS 模板字符串
-//   （styles.ts / markdown/styles.ts / markdown/heavy.ts）里的中文注释与多余空白，
-//   同时在构建期校验 CSS 语法。
+//   （styles.ts / styles/*.ts / markdown/styles.ts / markdown/heavy.ts）里的中文注释与多余空白，
+//   同时在构建期校验 CSS 语法与告警。
 import { execFileSync } from 'node:child_process';
 import { build, transform } from 'esbuild';
 import { mkdir, stat } from 'node:fs/promises';
@@ -26,11 +26,22 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const dev = process.argv.includes('--dev');
-const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 const rootDir = fileURLToPath(new URL('..', import.meta.url));
+const pkg = JSON.parse(readFileSync(join(rootDir, 'package.json'), 'utf8'));
+const libDir = join(rootDir, 'lib');
+const clientEntryFile = join(rootDir, 'src/client/index.tsx');
+const clientOutFile = join(libDir, 'client.js');
 const nodeModulesDir = join(rootDir, 'node_modules');
 const katexDistDir = join(nodeModulesDir, 'katex', 'dist');
 const mermaidDistDir = join(nodeModulesDir, 'mermaid', 'dist');
+
+const ALLOWED_EXTERNAL_REQUIRES = new Set([
+  'react',
+  'react-dom',
+  'react/jsx-runtime',
+  '@deepseek-ai/dsh-client-ui-primitives',
+]);
+const MAX_RELEASE_BUNDLE_BYTES = 4 * 1024 * 1024;
 
 /* =====================================================================
  * plugin 1：KaTeX CSS + woff2 字体内联
@@ -39,10 +50,10 @@ const mermaidDistDir = join(nodeModulesDir, 'mermaid', 'dist');
 const KATEX_CSS_PATH = join(katexDistDir, 'katex.min.css');
 const KATEX_FONTS_DIR = join(katexDistDir, 'fonts');
 /** `url(fonts/X.woff2)` → data URI。 */
-const KATEX_WOFF2_URL = /url\((["']?)fonts\/([A-Za-z0-9_-]+\.woff2)\1\)/g;
-/** 同一条 @font-face 里 woff/ttf 回退项（woff2 之后紧跟，只留 woff2）。 */
+const KATEX_WOFF2_URL = /url\((["']?)fonts\/([A-Za-z0-9_.-]+\.woff2)\1\)/g;
+/** 同一条 @font-face 里 woff/ttf 回退项（仅留 woff2）。 */
 const KATEX_WOFF_TTF_FALLBACK =
-  /,url\((["']?)fonts\/[A-Za-z0-9_-]+\.woff\1\) format\("woff"\),url\((["']?)fonts\/[A-Za-z0-9_-]+\.ttf\2\) format\("truetype"\)/g;
+  /,url\((["']?)fonts\/[A-Za-z0-9_.-]+\.(?:woff|ttf)\1\)\s*format\((["']?)(?:woff|truetype)\2\)/g;
 
 function renderKatexCss() {
   const raw = readFileSync(KATEX_CSS_PATH, 'utf8');
@@ -83,7 +94,7 @@ export function createKatexCssPlugin() {
       buildApi.onLoad({ filter: /.*/, namespace: 'virtual-katex' }, () => ({
         contents: `export default ${JSON.stringify(renderKatexCss())};`,
         loader: 'js',
-        watchFiles: [KATEX_CSS_PATH],
+        watchFiles: [KATEX_CSS_PATH, KATEX_FONTS_DIR],
       }));
     },
   };
@@ -117,7 +128,7 @@ const MERMAID_LAYOUT_SWITCH = '...true ? [';
 /**
  * 动态定位携带 ELK/cose-bilkent 布局开关 `...true ? [` 的唯一 chunk，
  * 不再硬编码特定 patch 版本的哈希文件名（如 chunk-CFHHFPVC.mjs）。
- * 若匹配数为 0 或 >1 立即抛错，防止 mermaid 升级后裁剪静默失效。
+ * 若匹配数为 0 或 >1、缺少 `elkLayoutLoaders`、或开关出现次数 != 1 立即抛错。
  */
 function findMermaidLayoutChunk() {
   const matches = [];
@@ -125,16 +136,26 @@ function findMermaidLayoutChunk() {
     if (!name.endsWith('.mjs')) continue;
     const full = join(MERMAID_CHUNKS_DIR, name);
     const source = readFileSync(full, 'utf8');
-    if (source.includes(MERMAID_LAYOUT_SWITCH)) {
+    if (source.includes(MERMAID_LAYOUT_SWITCH) || source.includes('elkLayoutLoaders')) {
       matches.push({ name, full, source });
     }
   }
   if (matches.length !== 1) {
     throw new Error(
-      `[mermaid-trim] 期望在 ${MERMAID_CHUNKS_DIR} 中找到唯一含 \`${MERMAID_LAYOUT_SWITCH}\` 的布局 chunk，实际找到 ${matches.length} 个（${matches.map((m) => m.name).join(', ')}）`,
+      `[mermaid-trim] 期望在 ${MERMAID_CHUNKS_DIR} 中找到唯一布局 chunk，实际找到 ${matches.length} 个（${matches.map((m) => m.name).join(', ')}）`,
     );
   }
-  return matches[0];
+  const match = matches[0];
+  if (!match.source.includes('elkLayoutLoaders')) {
+    throw new Error(`[mermaid-trim] 布局 chunk ${match.name} 缺少 elkLayoutLoaders 标记`);
+  }
+  const switchCount = match.source.split(MERMAID_LAYOUT_SWITCH).length - 1;
+  if (switchCount !== 1) {
+    throw new Error(
+      `[mermaid-trim] 布局 chunk ${match.name} 期望含 1 处 \`${MERMAID_LAYOUT_SWITCH}\`，实际找到 ${switchCount} 处`,
+    );
+  }
+  return match;
 }
 
 /**
@@ -156,7 +177,11 @@ function readMermaidDiagramChunks() {
         break;
       }
     }
-    if (!diagramId) continue;
+    if (!diagramId) {
+      throw new Error(
+        `[mermaid-trim] 在 ${MERMAID_CORE_ENTRY} 第 ${index + 1} 行无法解析 "${imported[1]}.mjs" 的 diagramId`,
+      );
+    }
     const file = `${imported[1]}.mjs`;
     const ids = byFile.get(file);
     if (ids) ids.add(diagramId);
@@ -221,18 +246,64 @@ export function createMermaidTrimPlugin() {
  * ===================================================================== */
 
 const CSS_TEMPLATE_TARGETS = [
-  { fileSuffix: 'src/client/styles.ts', binding: 'const CSS = ' },
+  { fileSuffix: 'src/client/styles.ts', binding: 'export const CSS = ' },
+  { fileSuffix: 'src/client/styles/composer.ts', binding: 'export const composerStyles = ' },
+  { fileSuffix: 'src/client/styles/float.ts', binding: 'export const floatStyles = ' },
+  { fileSuffix: 'src/client/styles/legacy.ts', binding: 'export const legacyStyles = ' },
+  { fileSuffix: 'src/client/styles/menu.ts', binding: 'export const menuStyles = ' },
+  { fileSuffix: 'src/client/styles/settings.ts', binding: 'export const settingsStyles = ' },
+  { fileSuffix: 'src/client/styles/stats.ts', binding: 'export const statsStyles = ' },
+  { fileSuffix: 'src/client/styles/user-message.ts', binding: 'export const userMessageStyles = ' },
   { fileSuffix: 'src/client/markdown/styles.ts', binding: 'export const markdownStyles = ' },
   { fileSuffix: 'src/client/markdown/heavy.ts', binding: 'export const heavyMarkdownStyles = ' },
 ];
 
-/** 发布构建压缩 styles.ts / markdown/styles.ts / markdown/heavy.ts 中的内联 CSS 字符串。 */
+/** 把无插值 JS/TS 模板字面量源码反转义成运行时 CSS 字符串（避免 `\\` 在二次 JSON.stringify 时双倍转义）。 */
+function unescapeTemplateLiteral(raw) {
+  return raw
+    .replace(/\r\n?/g, '\n')
+    .replace(
+      /\\(\n|x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\}|u[0-9a-fA-F]{4}|[0-7]{1,3}|[\s\S])/g,
+      (_, esc) => {
+        if (esc === '\n') return '';
+        switch (esc) {
+          case 'n':
+            return '\n';
+          case 'r':
+            return '\r';
+          case 't':
+            return '\t';
+          case 'b':
+            return '\b';
+          case 'f':
+            return '\f';
+          case 'v':
+            return '\v';
+          case '\\':
+            return '\\';
+          case '`':
+            return '`';
+          case '$':
+            return '$';
+          default:
+            if (esc === '0') return '\0';
+            if (esc.startsWith('x')) return String.fromCharCode(parseInt(esc.slice(1), 16));
+            if (esc.startsWith('u{')) return String.fromCodePoint(parseInt(esc.slice(2, -1), 16));
+            if (esc.startsWith('u')) return String.fromCharCode(parseInt(esc.slice(1), 16));
+            if (/^[0-7]+$/.test(esc)) return String.fromCharCode(parseInt(esc, 8));
+            return esc;
+        }
+      },
+    );
+}
+
+/** 发布构建压缩 styles.ts / styles/*.ts / markdown/styles.ts / markdown/heavy.ts 中的内联 CSS 字符串。 */
 export function createCssMinifyPlugin({ minify = true } = {}) {
   return {
     name: 'css-template-minify',
     setup(buildApi) {
       if (!minify) return;
-      buildApi.onLoad({ filter: /src[\\/]client[\\/](?:styles|markdown[\\/](?:styles|heavy))\.ts$/ }, async (args) => {
+      buildApi.onLoad({ filter: /src[\\/]client[\\/](?:styles(?:[\\/][^\\/]+)?|markdown[\\/](?:styles|heavy))\.ts$/ }, async (args) => {
         const normalized = args.path.replace(/\\/g, '/');
         const target = CSS_TEMPLATE_TARGETS.find((item) => normalized.endsWith(item.fileSuffix));
         if (!target) return undefined;
@@ -260,8 +331,13 @@ export function createCssMinifyPlugin({ minify = true } = {}) {
         if (cursor >= source.length) {
           throw new Error(`[css-template-minify] ${target.fileSuffix} 中的 CSS 模板未闭合`);
         }
-        const rawCss = source.slice(cssStart, cursor);
+        const rawTemplate = source.slice(cssStart, cursor);
+        const rawCss = unescapeTemplateLiteral(rawTemplate);
         const result = await transform(rawCss, { loader: 'css', minify: true });
+        if (result.warnings.length > 0) {
+          const msgs = result.warnings.map((w) => w.text).join('; ');
+          throw new Error(`[css-template-minify] ${target.fileSuffix} CSS 警告：${msgs}`);
+        }
         const saved = rawCss.length - result.code.length;
         console.log(
           `[dsh-codinput] CSS 压缩 ${target.fileSuffix}：${(rawCss.length / 1024).toFixed(1)} → ${(result.code.length / 1024).toFixed(1)} KiB（-${(saved / 1024).toFixed(1)} KiB）`,
@@ -287,11 +363,12 @@ export function createCssMinifyPlugin({ minify = true } = {}) {
 
 /** 执行一次发布构建（`npm run build` / `node scripts/build.mjs [--dev]`）。 */
 export async function main() {
-  await mkdir(new URL('../lib', import.meta.url), { recursive: true });
+  await mkdir(libDir, { recursive: true });
 
   await build({
-    entryPoints: ['src/client/index.tsx'],
-    outfile: 'lib/client.js',
+    entryPoints: [clientEntryFile],
+    outfile: clientOutFile,
+    absWorkingDir: rootDir,
     bundle: true,
     format: 'cjs',
     platform: 'browser',
@@ -326,7 +403,7 @@ export async function main() {
 
   // 自检 1：产物必须是合法 JS。
   try {
-    execFileSync(process.execPath, ['--check', 'lib/client.js'], { stdio: 'pipe' });
+    execFileSync(process.execPath, ['--check', clientOutFile], { stdio: 'pipe' });
     console.log('[dsh-codinput] 自检：node --check lib/client.js → OK');
   } catch (error) {
     const stderr =
@@ -337,12 +414,30 @@ export async function main() {
   }
 
   // 自检 2：单文件产物（防止误引入 CSS/资源等额外输出）。
-  const emitted = readdirSync('lib').filter((name) => name !== 'index.js').sort();
+  const emitted = readdirSync(libDir).filter((name) => name !== 'index.js').sort();
   if (emitted.length !== 1 || emitted[0] !== 'client.js') {
     throw new Error(`[dsh-codinput] 产物体积/文件校验失败：lib/ 下应只有 client.js，实际为 ${emitted.join(', ')}`);
   }
 
-  const { size } = await stat('lib/client.js');
+  // 自检 3：仅允许约定的外部 require(...)（排除 module.require(...) 属性访问），且发布体积在预算内。
+  const bundleText = readFileSync(clientOutFile, 'utf8');
+  const unexpectedReqs = new Set();
+  for (const match of bundleText.matchAll(/(?<![.\w$])require\((["'])([^"']+)\1\)/g)) {
+    const spec = match[2];
+    if (!ALLOWED_EXTERNAL_REQUIRES.has(spec)) unexpectedReqs.add(spec);
+  }
+  if (unexpectedReqs.size > 0) {
+    throw new Error(
+      `[dsh-codinput] 产物含未授权的外部 require：${[...unexpectedReqs].join(', ')}`,
+    );
+  }
+
+  const { size } = await stat(clientOutFile);
+  if (!dev && size > MAX_RELEASE_BUNDLE_BYTES) {
+    throw new Error(
+      `[dsh-codinput] 发布产物体积 ${(size / 1024).toFixed(0)} KiB 超出预算 ${(MAX_RELEASE_BUNDLE_BYTES / 1024).toFixed(0)} KiB`,
+    );
+  }
   console.log(
     `[dsh-codinput] built lib/client.js (${dev ? 'dev：未压缩 + 内联 sourcemap' : '发布：压缩、无 sourcemap'}) — ${(size / 1024).toFixed(0)} KiB`,
   );

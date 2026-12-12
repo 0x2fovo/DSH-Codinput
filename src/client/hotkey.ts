@@ -10,7 +10,7 @@ const MODIFIERS = new Set(['ctrl', 'alt', 'shift', 'meta', 'mod']);
 const MODIFIER_ORDER = ['ctrl', 'alt', 'shift', 'meta'] as const;
 
 /** 命名键（enter/escape/arrowup/f12…）：字母开头、字母数字组成。 */
-const NAMED_KEY = /^[a-z][a-z0-9]{0,15}$/;
+const NAMED_KEY = /^[a-z][a-z0-9]{0,31}$/;
 
 const PRETTY_TOKENS: Readonly<Record<string, string>> = {
   ctrl: 'Ctrl',
@@ -22,6 +22,13 @@ const PRETTY_TOKENS: Readonly<Record<string, string>> = {
   tab: 'Tab',
   space: 'Space',
   escape: 'Esc',
+  backspace: 'Backspace',
+  delete: 'Delete',
+  arrowup: '↑',
+  arrowdown: '↓',
+  arrowleft: '←',
+  arrowright: '→',
+  plus: '+',
 };
 
 interface ParsedCombo {
@@ -36,7 +43,9 @@ interface ParsedCombo {
 const parsedCache = new Map<string, ParsedCombo>();
 
 function normalizeKeyName(raw: string): string {
-  return raw === ' ' ? 'space' : raw.toLowerCase();
+  if (raw === ' ') return 'space';
+  if (raw === '+') return 'plus';
+  return raw.toLowerCase();
 }
 
 /** 主键 token 是否可解析：单字符（非空白/加号）或命名键。 */
@@ -85,10 +94,23 @@ export function comboFromEventLike(
   return parts.join('+');
 }
 
-/** 事件 → 规范化组合串（如 "ctrl+shift+enter"）；纯修饰键按下返回 null。 */
+const IGNORED_KEYS = new Set([
+  'Shift',
+  'Control',
+  'Alt',
+  'Meta',
+  'AltGraph',
+  'OS',
+  'CapsLock',
+  'Dead',
+  'Process',
+  'Unidentified',
+]);
+
+/** 事件 → 规范化组合串（如 "ctrl+shift+enter"）；纯修饰/死键/IME 占位键返回 null。 */
 export function comboFromEvent(event: KeyboardEvent): string | null {
   const raw = event.key;
-  if (raw === 'Shift' || raw === 'Control' || raw === 'Alt' || raw === 'Meta') return null;
+  if (!raw || IGNORED_KEYS.has(raw)) return null;
   return comboFromEventLike(event, raw);
 }
 
@@ -141,9 +163,12 @@ export function formatCombo(combo: string): string {
   return combo
     .split('+')
     .filter(Boolean)
-    .map(
-      (token) =>
-        PRETTY_TOKENS[token] ?? (token.length === 1 ? token.toUpperCase() : token.charAt(0).toUpperCase() + token.slice(1)),
-    )
+    .map((rawToken) => {
+      const token = rawToken.toLowerCase();
+      return (
+        PRETTY_TOKENS[token] ??
+        (token.length === 1 ? token.toUpperCase() : token.charAt(0).toUpperCase() + token.slice(1))
+      );
+    })
     .join(' + ');
 }

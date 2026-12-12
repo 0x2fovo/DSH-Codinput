@@ -1,6 +1,7 @@
 /** 偏好存储：localStorage 持久化 + 内存快照缓存（热路径零 JSON 解析、跨标签页同步）。 */
 
 import { useCallback, useSyncExternalStore } from 'react';
+import { createEmitter } from './emitter';
 import {
   DEFAULT_FONT_FAMILY,
   FONT_FAMILY_MAX,
@@ -96,7 +97,6 @@ export const DEFAULT_PREFS: Readonly<CodinputPrefs> = Object.freeze({
 // 重放迁移。
 const KEY = 'dsh-codinput.prefs.v3';
 const LEGACY_KEY = 'dsh-codinput.prefs.v2';
-const PERM_KEY = 'dsh-codinput.permission-applied';
 
 /**
  * 已废弃的旧字段：迁移时只读一次，随后从存储对象删除（B2）。留着它们
@@ -115,12 +115,11 @@ const FLOAT_H_MIN = 140;
 const FLOAT_SIZE_MAX = 10000;
 const FLOAT_POS_MAX = 100000;
 
-const listeners = new Set<() => void>();
+const emitter = createEmitter('prefs');
 /** 内存缓存快照：引用在变更之间稳定，直接作 useSyncExternalStore 的快照源。 */
 let cachedPrefs: Readonly<CodinputPrefs> | null = null;
 /** 上次读取到的 localStorage 原文（兼容测试/探针直接写 localStorage 而不触发 storage 事件）。 */
 let cachedRaw: string | null | undefined = undefined;
-let storageSyncInstalled = false;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -197,8 +196,7 @@ export function normalizePrefs(input: unknown): CodinputPrefs {
 
   prefs.composerBodyHeight = readPositive(raw['composerBodyHeight'], BODY_HEIGHT_MIN, BODY_HEIGHT_MAX);
   const mode = raw['mode'];
-  prefs.mode =
-    mode === 'float' || mode === 'normal' ? mode : raw['floating'] === true ? 'float' : DEFAULT_PREFS.mode;
+  prefs.mode = mode === 'float' || mode === 'normal' ? mode : DEFAULT_PREFS.mode;
   prefs.float3d = readBoolean(raw['float3d'], DEFAULT_PREFS.float3d);
   prefs.floatX = readPosition(raw['floatX']);
   prefs.floatY = readPosition(raw['floatY']);
@@ -222,7 +220,7 @@ function migrateLegacy(raw: Record<string, unknown>): Record<string, unknown> {
   if (next['mode'] !== 'float' && next['mode'] !== 'normal' && next['floating'] === true) {
     next['mode'] = 'float';
   }
-  if (!isValidHotkey(next['sendHotkey'])) {
+  if (!isValidHotkey(repairHotkey(next['sendHotkey']))) {
     if (legacySend === 'enter') {
       next['sendHotkey'] = 'enter';
       next['lineBreakHotkey'] = 'shift+enter';
@@ -277,19 +275,29 @@ function decodePrefs(raw: string): CodinputPrefs {
   return normalizePrefs(isRecord(parsed) ? migrateLegacy(parsed) : null);
 }
 
-function emit(): void {
-  for (const fn of listeners) fn();
-}
+let storageListener: ((event: StorageEvent) => void) | null = null;
 
 function ensureStorageSync(): void {
-  if (storageSyncInstalled || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
-  storageSyncInstalled = true;
-  window.addEventListener('storage', (event: StorageEvent) => {
+  if (storageListener !== null || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+  storageListener = (event: StorageEvent): void => {
     if (event.key !== null && event.key !== KEY && event.key !== LEGACY_KEY) return;
     cachedPrefs = null;
     cachedRaw = undefined;
-    emit();
-  });
+    loadPrefs();
+    emitter.emit();
+  };
+  window.addEventListener('storage', storageListener);
+}
+
+/** 绑定跨标签页 storage 同步并返回清理函数（供 index.tsx ctx.effect 生命周期托管）。 */
+export function installPrefsSync(): () => void {
+  ensureStorageSync();
+  return () => {
+    if (storageListener !== null && typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('storage', storageListener);
+    }
+    storageListener = null;
+  };
 }
 
 /**
@@ -345,7 +353,7 @@ export function savePrefs(patch: Partial<CodinputPrefs>): CodinputPrefs {
   if (wrote) safeRemove(LEGACY_KEY);
   cachedPrefs = next;
   cachedRaw = wrote ? canonical : safeGet(KEY);
-  emit();
+  emitter.emit();
   return next;
 }
 
@@ -355,38 +363,32 @@ export function resetPrefsCache(): void {
   cachedRaw = undefined;
 }
 
-export function subscribePrefs(fn: () => void): () => void {
-  ensureStorageSync();
-  listeners.add(fn);
-  return () => {
-    listeners.delete(fn);
-  };
+/** 从 localStorage 重新同步并刷新内存快照（供外部/单测显式触发）。 */
+export function syncPrefsFromStorage(): CodinputPrefs {
+  resetPrefsCache();
+  return loadPrefs();
 }
 
-/** 响应式读取完整偏好（useSyncExternalStore：无撕裂，引用在变更间稳定）。 */
+function getPrefsSnapshot(): CodinputPrefs {
+  return cachedPrefs ?? DEFAULT_PREFS;
+}
+
+export function subscribePrefs(fn: () => void): () => void {
+  ensureStorageSync();
+  if (cachedPrefs === null) loadPrefs();
+  return emitter.subscribe(fn);
+}
+
+/** 响应式读取完整偏好（useSyncExternalStore：getSnapshot 纯读冻结缓存，零同步 I/O 或写回）。 */
 export function usePrefs(): CodinputPrefs {
-  return useSyncExternalStore(subscribePrefs, loadPrefs, loadPrefs);
+  return useSyncExternalStore(subscribePrefs, getPrefsSnapshot, getPrefsSnapshot);
 }
 
 /** 响应式读取单项偏好（原始值字段用它：其它字段变动不触发本组件重渲染）。 */
 export function usePref<T>(selector: (prefs: CodinputPrefs) => T): T {
-  const getSnapshot = useCallback(() => selector(loadPrefs()), [selector]);
+  const getSnapshot = useCallback(() => selector(getPrefsSnapshot()), [selector]);
   return useSyncExternalStore(subscribePrefs, getSnapshot, getSnapshot);
 }
 
-/** 权限菜单最近一次实际应用的预设（仅本浏览器记忆，宿主无公开读取面）。 */
-export function loadAppliedPermission(): string | null {
-  try {
-    return window.localStorage.getItem(PERM_KEY);
-  } catch {
-    return null;
-  }
-}
-
-export function saveAppliedPermission(preset: string): void {
-  try {
-    window.localStorage.setItem(PERM_KEY, preset);
-  } catch {
-    /* 忽略 */
-  }
-}
+// 启动时一次性水合与迁移，确保首次 useSyncExternalStore.getSnapshot 已有冻结快照可用。
+if (typeof window !== 'undefined') loadPrefs();

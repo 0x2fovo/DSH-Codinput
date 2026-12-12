@@ -95,19 +95,20 @@ export const HELPERS = `window.__dci = (() => {
   }
   const menuInfo = () => {
     const menu = document.querySelector("[data-trigger-menu]")
-    const card = document.querySelector(".dci-card")
-    const info = Object.assign(base(), {
-      menu: rect(menu),
+    const menuRect = rect(menu)
+    const infoBase = base()
+    const cardRect = infoBase.card
+    const rel = relation(menuRect, cardRect)
+    const info = Object.assign(infoBase, {
+      menu: menuRect,
       items: menu ? menu.querySelectorAll("[role=option]").length : 0,
       inAnchor: !!menu && !!menu.closest(".dci-overlay-anchor"),
-      relation: relation(rect(menu), rect(card)),
-      gap: null,
+      relation: rel,
+      gap: menuRect ? gap(menuRect, cardRect, rel) : null,
       hitInside: null,
     })
-    if (menu) info.gap = gap(rect(menu), rect(card), info.relation)
-    if (menu) {
-      const r = rect(menu)
-      const hit = document.elementFromPoint((r.l + r.r) / 2, (r.t + r.b) / 2)
+    if (menu && menuRect) {
+      const hit = document.elementFromPoint((menuRect.l + menuRect.r) / 2, (menuRect.t + menuRect.b) / 2)
       info.hitInside = !!hit && menu.contains(hit)
     }
     return info
@@ -125,16 +126,17 @@ export const HELPERS = `window.__dci = (() => {
     if (!entry) {
       return Object.assign({ found: false, kids: kids.map(k => ({ cls: String(k.className).slice(0, 80), rect: rect(k) })) }, info)
     }
+    const entryRect = rect(entry)
     const listbox = entry.querySelector("[role=listbox], [role=dialog]")
-    const relationValue = relation(rect(entry), info.card)
+    const relationValue = relation(entryRect, info.card)
     return Object.assign({
       found: true,
-      rect: rect(entry),
+      rect: entryRect,
       cls: String(entry.className).slice(0, 120),
       aria: entry.getAttribute("aria-label"),
       listboxAria: listbox ? listbox.getAttribute("aria-label") : null,
       relation: relationValue,
-      gap: gap(rect(entry), info.card, relationValue),
+      gap: gap(entryRect, info.card, relationValue),
     }, info)
   }
   window.__dci = { rect, overlapping, relation, gap, findInEditor, countCmEditors, editorText, sessionId, hostDraft, sidebarInfo: base, menuInfo, popupInfo }

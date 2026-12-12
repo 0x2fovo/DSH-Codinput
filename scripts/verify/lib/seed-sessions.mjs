@@ -1,17 +1,6 @@
 /**
  * Seed switchable Sessions into an isolated DSH_HOME (session-switch probe fixture).
  *
- * The web host hides blank Sessions from the sidebar (the session list filters on the
- * turn-boundary projection), and a blank Session is all a bare isolated host creates.
- * Switching conversations therefore needs Sessions that already recorded a turn.
- * No real credential may be used against the network, so this module answers the
- * Messages protocol with a local mock endpoint and lets `dsh headless` run one real
- * turn per Session — the resulting JSONL logs are the same ones the UI reads.
- *
- * A brand-new DSH_HOME has an empty Workspace store and the Host would ask the UI
- * visitor to pick a workspace; this module writes the same store shape the first-run
- * onboarding writes (one default Workspace), so the seeded Sessions are listed.
- *
  * @module scripts/verify/lib/seed-sessions
  */
 import { spawnSync } from 'node:child_process'
@@ -19,6 +8,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
+import { toHostEnvPath } from './probe-host.mjs'
 
 /** SSE frame for one mock Messages event. */
 function sse(event) {
@@ -137,8 +127,11 @@ function isNonBlank(dir) {
   }
   for (const name of files) {
     if (!/^session\.v\d+\.jsonl(\.zstd)?$/u.test(name)) continue
+    const filePath = join(dir, name)
+    if (!existsSync(filePath)) continue
     try {
-      if (statSync(join(dir, name)).size > 900) return true
+      const stat = statSync(filePath)
+      if (stat.isFile() && stat.size > 900) return true
     } catch {
       /* raced with the writer: treat as not ready */
     }
@@ -156,6 +149,10 @@ function isNonBlank(dir) {
  */
 export async function seedSessions(host, count = 2) {
   const warnings = []
+  if (!host.bin || !existsSync(host.bin)) {
+    warnings.push('host CLI missing at ' + String(host.bin))
+    return { ids: [], created: [], warnings }
+  }
   const workspace = ensureWorkspace(host.hostHome)
   const record = workspace.data.tables.workspaces[workspace.workspaceId]
   const listedIds = Array.isArray(record.sessionIds) ? record.sessionIds : []
@@ -174,7 +171,8 @@ export async function seedSessions(host, count = 2) {
   }
 
   const existing = listedIds.filter(usable)
-  const before = new Set(sessionDirs(host.hostHome).map(item => item.id))
+  const initialIds = new Set(sessionDirs(host.hostHome).map(item => item.id))
+  const seenIds = new Set(initialIds)
   if (existing.length < count) {
     const { server, port } = await startMockLlm()
     try {
@@ -185,7 +183,7 @@ export async function seedSessions(host, count = 2) {
         const result = spawnSync(process.execPath, [host.bin, 'headless', 'seed session ' + (index + 1) + ' for the session-switch probe'], {
           cwd: workspace.workspacePath,
           env: Object.assign({}, process.env, {
-            DSH_HOME: host.hostHome,
+            DSH_HOME: toHostEnvPath(host.hostHome),
             DEEPSEEK_API_KEY: 'mock-key',
             DEEPSEEK_BASE_URL: 'http://127.0.0.1:' + port,
           }),
@@ -194,8 +192,10 @@ export async function seedSessions(host, count = 2) {
           windowsHide: true,
           stdio: ['ignore', 'pipe', 'pipe'],
         })
-        const seededRun = sessionDirs(host.hostHome).some(item => !before.has(item.id) && isNonBlank(item.dir))
-        if (!seededRun) {
+        const currentDirs = sessionDirs(host.hostHome)
+        const newlySeeded = currentDirs.filter(item => !seenIds.has(item.id) && isNonBlank(item.dir))
+        for (const item of currentDirs) seenIds.add(item.id)
+        if (newlySeeded.length === 0) {
           warnings.push('dsh headless run ' + (index + 1) + ' did not leave a non-blank Session: exit ' + String(result.status) + ' ' + String(result.stderr || result.stdout || result.error || '').slice(-500))
         }
       }
@@ -206,7 +206,7 @@ export async function seedSessions(host, count = 2) {
 
   const created = []
   for (const item of sessionDirs(host.hostHome)) {
-    if (before.has(item.id)) continue
+    if (initialIds.has(item.id)) continue
     if (!isNonBlank(item.dir)) continue
     created.push(item.id)
   }

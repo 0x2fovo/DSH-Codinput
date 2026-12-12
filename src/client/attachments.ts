@@ -4,9 +4,10 @@
  * 失败时释放草稿附件，不留悬挂）。
  */
 
-import type { ConversationFace, InputActions } from './host-types';
+import type { ComposerAttachment, ConversationFace, InputActions } from './host-types';
 import { stash } from './services';
 import { t } from './i18n';
+import { errorMessage } from './util';
 
 /**
  * 把文件加入草稿附件。
@@ -25,14 +26,22 @@ export function addFilesToDraft(
     onNotify?.('error', t('attach.channelUnavailable'));
     return false;
   }
+  let drafts: readonly ComposerAttachment[] = [];
   try {
-    const drafts = conversation.createDrafts(sessionId, list);
+    drafts = conversation.createDrafts(sessionId, list);
     if (drafts.length === 0) return false;
     const added = actions.addAttachments(drafts.map((d) => d.id));
     if (!added) conversation.releaseDraftAttachments(drafts);
     return added;
   } catch (error) {
-    onNotify?.('error', error instanceof Error ? error.message : String(error));
+    if (drafts.length > 0) {
+      try {
+        conversation.releaseDraftAttachments(drafts);
+      } catch {
+        /* 释放兜底失败静默 */
+      }
+    }
+    onNotify?.('error', errorMessage(error));
     return false;
   }
 }
@@ -53,35 +62,77 @@ export function bindSessionFilePicker(sessionId: string): (() => void) | undefin
     el.remove();
     if (picker === el) picker = null;
   };
-  const shell = stash.conversation?.input.shell(sessionId) as
-    | (Record<string, unknown> & { bindFilePicker?: (p: { available(): boolean; open(): void }) => () => void })
-    | undefined;
-  if (typeof shell?.bindFilePicker !== 'function') return undefined;
-  const unbind = shell.bindFilePicker({
-    available: () => true,
-    open: () => {
+  try {
+    const shell = stash.conversation?.input.shell(sessionId) as
+      | (Record<string, unknown> & {
+          bindFilePicker?: (p: { available(): boolean; open(): void }) => () => void;
+          notify?: (level: 'info' | 'error', text: string) => void;
+        })
+      | undefined;
+    if (typeof shell?.bindFilePicker !== 'function') return undefined;
+    const unbind = shell.bindFilePicker({
+      available: () => true,
+      open: () => {
+        removePicker();
+        const input = document.createElement('input');
+        picker = input;
+        input.type = 'file';
+        input.multiple = true;
+        input.style.display = 'none';
+        input.addEventListener('change', () => {
+          const files = input.files ? Array.from(input.files) : [];
+          removePicker(input);
+          try {
+            const currentShell = stash.conversation?.input.shell(sessionId);
+            const notify =
+              typeof currentShell?.notify === 'function'
+                ? (level: 'info' | 'error', text: string) => currentShell.notify(level, text)
+                : typeof shell.notify === 'function'
+                  ? (level: 'info' | 'error', text: string) => shell.notify!(level, text)
+                  : undefined;
+            addFilesToDraft(sessionId, currentShell ?? undefined, files, notify);
+          } catch {
+            /* 会话面瞬时不可用：静默 */
+          }
+        });
+        input.addEventListener('cancel', () => removePicker(input));
+        document.body.appendChild(input);
+        input.click();
+      },
+    });
+    return () => {
       removePicker();
-      const input = document.createElement('input');
-      picker = input;
-      input.type = 'file';
-      input.multiple = true;
-      input.style.display = 'none';
-      input.addEventListener('change', () => {
-        removePicker(input);
-        addFilesToDraft(sessionId, stash.conversation?.input.shell(sessionId) ?? undefined, input.files);
-      });
-      input.addEventListener('cancel', () => removePicker(input));
-      document.body.appendChild(input);
-      input.click();
-    },
-  });
-  return () => {
+      try {
+        unbind?.();
+      } catch {
+        /* 卸载兜底静默 */
+      }
+    };
+  } catch {
     removePicker();
-    unbind?.();
-  };
+    return undefined;
+  }
 }
 
 /** 拖拽中是否带着文件（dragover 阶段 dataTransfer.files 还是空的，只有 types 可读）。 */
 export function dragHasFiles(dataTransfer: DataTransfer | null): boolean {
-  return dataTransfer !== null && Array.from(dataTransfer.types).includes('Files');
+  return dataTransfer !== null && dataTransfer.types.includes('Files');
+}
+
+/** 官方 fileExtension：取 basename 最后一个点之后的部分。 */
+export function fileExtension(name: string): string {
+  const base = name.split(/[\\/]/).pop() ?? name;
+  const dot = base.lastIndexOf('.');
+  return dot < 0 ? '' : base.slice(dot + 1);
+}
+
+/** 官方 fileSizeText 逐值复刻。 */
+export function fileSizeText(bytes: number): string {
+  if (bytes < 1024) return `${bytes}B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb < 10 ? kb.toFixed(1) : Math.round(kb)}KB`;
+  const mb = kb / 1024;
+  if (mb < 1024) return `${mb < 10 ? mb.toFixed(1) : Math.round(mb)}MB`;
+  const gb = mb / 1024;
+  return `${gb < 10 ? gb.toFixed(1) : Math.round(gb)}GB`;
 }

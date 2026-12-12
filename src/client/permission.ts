@@ -4,9 +4,8 @@
  * 旁路（sessions.binding(id).session.command），缺失时草稿交换退化。
  */
 
-import type { InputActions, SessionsFace } from './host-types';
+import type { InputActions } from './host-types';
 import { stash } from './services';
-import { saveAppliedPermission } from './prefs';
 import { diagDebug } from './diag';
 import { t, tOptional } from './i18n';
 
@@ -71,7 +70,6 @@ export async function applyViaCommand(sessionId: string, preset: string): Promis
       if (result.value?.matched === false) {
         return { ok: false, via: 'command', message: t('perm.channelRejected') };
       }
-      saveAppliedPermission(preset);
       return { ok: true, via: 'command' };
     }
     return { ok: false, via: 'command', message: t('perm.channelRejected') };
@@ -81,26 +79,52 @@ export async function applyViaCommand(sessionId: string, preset: string): Promis
   }
 }
 
+const pendingRestoreTimers = new Map<string, number>();
+
+/** 插件卸载或会话清理时取消所有待执行的草稿交换恢复定时器。 */
+export function disposePermissionTimers(): void {
+  for (const timer of pendingRestoreTimers.values()) {
+    window.clearTimeout(timer);
+  }
+  pendingRestoreTimers.clear();
+}
+
 /**
- * 草稿交换退化：原草稿 → 命令行 → 回写原草稿。official 提交是异步事务，
- * 命令被机器消费后按保存的原草稿恢复。
+ * 草稿交换退化：原草稿 → 命令行 → 仅在草稿仍为空或原命令串时才恢复原草稿
+ * （绝不覆盖用户在等待窗口内新输入的内容）。
  */
 export function applyViaDraftExchange(
   preset: string,
   actions: InputActions,
   currentDraft: string,
+  sessionId?: string,
 ): PermissionOutcome {
   try {
-    actions.setDraft(`/permission ${preset}`);
+    const commandLine = `/permission ${preset}`;
+    const timerKey = sessionId ?? '__default__';
+    const prevTimer = pendingRestoreTimers.get(timerKey);
+    if (prevTimer !== undefined) {
+      window.clearTimeout(prevTimer);
+      pendingRestoreTimers.delete(timerKey);
+    }
+    actions.setDraft(commandLine);
     actions.submit();
-    setTimeout(() => {
+    const timer = window.setTimeout(() => {
+      if (pendingRestoreTimers.get(timerKey) === timer) {
+        pendingRestoreTimers.delete(timerKey);
+      }
       try {
+        const snap = sessionId ? stash.conversation?.input.shell(sessionId)?.state?.getSnapshot?.() : undefined;
+        if (snap) {
+          if (snap.phase !== 'plain') return;
+          if (snap.draft !== '' && snap.draft !== commandLine) return;
+        }
         actions.setDraft(currentDraft);
       } catch (error) {
         diagDebug('permission draft restore failed', error);
       }
     }, 600);
-    saveAppliedPermission(preset);
+    pendingRestoreTimers.set(timerKey, timer);
     return { ok: true, via: 'draft-exchange' };
   } catch (error) {
     diagDebug('permission draft-exchange failed', error);
@@ -117,7 +141,5 @@ export async function applyPermission(
   const viaCommand = await applyViaCommand(sessionId, preset);
   if (viaCommand) return viaCommand;
   if (!actions) return { ok: false, via: 'draft-exchange', message: t('perm.noInputSurface') };
-  return applyViaDraftExchange(preset, actions, currentDraft);
+  return applyViaDraftExchange(preset, actions, currentDraft, sessionId);
 }
-
-export type { SessionsFace };

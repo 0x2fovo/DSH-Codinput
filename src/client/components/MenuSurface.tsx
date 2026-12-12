@@ -20,8 +20,13 @@
  * ModelSelect .menu 同款）。
  */
 
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import {
+  useAnchoredOverlay,
+  type AnchorRect,
+  type OverlayCloseReason,
+} from './useAnchoredOverlay';
 
 export interface MenuSurfaceProps {
   /** 触发器元素：每次重算都读实时 rect，锚点移动后菜单跟随。 */
@@ -31,7 +36,7 @@ export interface MenuSurfaceProps {
    * layout effect 时读到的 rect 已不是用户点下去时看到的那个——首次定位优先
    * 用它，保证菜单位置与点击时的按钮重合。
    */
-  initialRect?: { left: number; top: number; right: number; bottom: number } | null;
+  initialRect?: AnchorRect | null;
   onClose(): void;
   children: ReactNode;
   /** 右对齐锚点（trailing 控件用）。 */
@@ -39,17 +44,19 @@ export interface MenuSurfaceProps {
   minWidth?: number;
   /** 弹出方向：top = 锚点上方（默认，官方 ModelSelect/Menu 同款），bottom = 锚点下方（设置区下拉）。 */
   side?: 'top' | 'bottom';
-  /** 锚点本身也是输入区时，点击锚点应按外部点击关闭 popupSelect。 */
-  dismissOnAnchorPointerDown?: boolean;
   /** 默认由 MenuSurface 提供滚动 viewport；固定头部菜单可自行提供唯一 viewport。 */
   wrapViewport?: boolean;
+  /** ARIA 角色（菜单默认 `'menu'`；带搜索框/表单的字体选择器等用 `'dialog'`）。 */
+  role?: 'menu' | 'dialog';
+  /** 容器可访问名称。 */
+  ariaLabel?: string;
 }
 
 /** 官方 place() 的视口留距。 */
 const MARGIN = 12;
 
-/** 锚点位移阈值（px）：小于它视为亚像素抖动，不重排菜单。 */
-const SHIFT_THRESHOLD = 1;
+const ITEM_SELECTOR =
+  '.dci-item:not(:disabled), .dci-cell:not(:disabled), [role="menuitem"]:not(:disabled), [role="menuitemradio"]:not(:disabled)';
 
 export function MenuSurface(props: MenuSurfaceProps): JSX.Element {
   const {
@@ -60,87 +67,94 @@ export function MenuSurface(props: MenuSurfaceProps): JSX.Element {
     alignEnd,
     minWidth = 218,
     side = 'top',
-    dismissOnAnchorPointerDown = false,
     wrapViewport = true,
+    role = 'menu',
+    ariaLabel,
   } = props;
-  const firstPlaceRef = useRef(true);
   const ref = useRef<HTMLDivElement | null>(null);
-  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  const anchorRef = useRef(anchor);
+  anchorRef.current = anchor;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const closedByOutsideRef = useRef(false);
+  const didFocusRef = useRef(false);
 
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el || !anchor) return;
-    const place = (): void => {
-      // 尺寸取 offset*（官方同款）：不受自身 top/left 变更反馈影响。
-      const w = el.offsetWidth;
-      const h = el.offsetHeight;
-      // 锚点尚未布局（或被隐藏）时不落位：宁可保持隐藏，也不写进一组
-      // 没有视口约束的坐标（否则菜单会停在视口外，看起来「飘走」）。
-      const rect = (firstPlaceRef.current && initialRect) || anchor.getBoundingClientRect();
-      if (rect.right - rect.left === 0 || rect.bottom - rect.top === 0 || w === 0 || h === 0) return;
-      firstPlaceRef.current = false;
-      let x = alignEnd ? rect.right - w : rect.left;
-      let y = side === 'top' ? rect.top - 8 - h : rect.bottom + 4;
-      x = Math.min(Math.max(x, MARGIN), window.innerWidth - w - MARGIN);
-      y = Math.min(Math.max(y, MARGIN), window.innerHeight - h - MARGIN);
-      setPos((prev) => (prev && Math.abs(prev.left - x) < 0.5 && Math.abs(prev.top - y) < 0.5 ? prev : { left: x, top: y }));
-    };
-    place();
-    // 内容换页/目录热更/滚动/视口变化都重定位——官方 place 的三路监听。
-    window.addEventListener('scroll', place, true);
-    window.addEventListener('resize', place);
-    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(place) : null;
-    observer?.observe(el);
-    observer?.observe(anchor);
+  const handleClose = useCallback((reason?: OverlayCloseReason): void => {
+    closedByOutsideRef.current = reason === 'outside';
+    onCloseRef.current();
+  }, []);
 
-    // 布局重排可能既不产生 scroll 也不改窗口尺寸（输入框换型、分屏切换、
-    // 会话区从空到有内容），上面的监听全都收不到信号。用低频轮询兜住这类
-    // 变化：只有锚点位移超过阈值才重排——布局微抖时不跟随，否则菜单会跟着
-    // 一帧帧地跳（表现为「来回跳」）。
-    const start = anchor.getBoundingClientRect();
-    let lastLeft = start.left;
-    let lastTop = start.top;
-    let raf = 0;
-    const tick = (): void => {
-      const r = anchor.getBoundingClientRect();
-      if (Math.abs(r.left - lastLeft) > SHIFT_THRESHOLD || Math.abs(r.top - lastTop) > SHIFT_THRESHOLD) {
-        lastLeft = r.left;
-        lastTop = r.top;
-        place();
-      }
-      raf = requestAnimationFrame(tick);
-    };
-    raf = requestAnimationFrame(tick);
-
-    return () => {
-      cancelAnimationFrame(raf);
-      observer?.disconnect();
-      window.removeEventListener('scroll', place, true);
-      window.removeEventListener('resize', place);
-    };
-  }, [anchor, alignEnd, side]);
+  const pos = useAnchoredOverlay({
+    open: Boolean(anchor),
+    anchor,
+    panelRef: ref,
+    onClose: handleClose,
+    side,
+    alignEnd,
+    gap: 8,
+    bottomGap: 4,
+    margin: MARGIN,
+    initialRect,
+  });
 
   useEffect(() => {
-    const onDown = (event: PointerEvent): void => {
-      if (ref.current && event.target instanceof Node && ref.current.contains(event.target)) return;
-      // 落在触发器上时不要在这里关：pointerdown 先于 click，先关掉会让触发器
-      // 自己的 onClick 读到 open=false 又开回来，表现为「点一次收不起来」。
-      // 开合交给触发器的 onClick 统一 toggle。
-      if (!dismissOnAnchorPointerDown && anchor && event.target instanceof Node && anchor.contains(event.target)) return;
-      onClose();
-    };
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape') return;
-      event.stopPropagation();
-      onClose();
-    };
-    window.addEventListener('pointerdown', onDown, true);
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => {
-      window.removeEventListener('pointerdown', onDown, true);
-      window.removeEventListener('keydown', onKeyDown, true);
-    };
-  }, [anchor, dismissOnAnchorPointerDown, onClose]);
+    if (didFocusRef.current || !pos) return;
+    const el = ref.current;
+    if (!el) return;
+    didFocusRef.current = true;
+    if (el.contains(document.activeElement)) return;
+    if (role === 'dialog') {
+      const target = el.querySelector<HTMLElement>('[autofocus], input:not(:disabled), button:not(:disabled)') ?? el;
+      target.focus({ preventScroll: true });
+      return;
+    }
+    const target =
+      el.querySelector<HTMLElement>('[aria-checked="true"]:not(:disabled)') ??
+      el.querySelector<HTMLElement>(ITEM_SELECTOR) ??
+      el;
+    target.focus({ preventScroll: true });
+  }, [pos, role]);
+
+  useEffect(
+    () => () => {
+      if (closedByOutsideRef.current) return;
+      const target = anchorRef.current;
+      if (!target || !target.isConnected) return;
+      if (target instanceof HTMLButtonElement && target.disabled) return;
+      if (target.hasAttribute('disabled')) return;
+      target.focus({ preventScroll: true });
+    },
+    [],
+  );
+
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>): void => {
+    const target = event.target;
+    const isTextInput = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
+    if (role === 'dialog' && isTextInput && event.key !== 'ArrowDown') return;
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') {
+      return;
+    }
+    const container = ref.current;
+    if (!container) return;
+    const items = Array.from(container.querySelectorAll<HTMLElement>(ITEM_SELECTOR));
+    if (items.length === 0) return;
+
+    event.preventDefault();
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const currentIndex = active ? items.indexOf(active) : -1;
+
+    let nextIndex = 0;
+    if (event.key === 'ArrowDown') {
+      nextIndex = currentIndex >= 0 ? (currentIndex + 1) % items.length : 0;
+    } else if (event.key === 'ArrowUp') {
+      nextIndex = currentIndex >= 0 ? (currentIndex - 1 + items.length) % items.length : items.length - 1;
+    } else if (event.key === 'Home') {
+      nextIndex = 0;
+    } else if (event.key === 'End') {
+      nextIndex = items.length - 1;
+    }
+    items[nextIndex]?.focus({ preventScroll: false });
+  };
 
   // 未定位的首帧隐藏但仍参与布局（官方 unplaced card 同款）——place() 在
   // layout effect 里同步测得尺寸后即落位，无闪烁。
@@ -152,6 +166,10 @@ export function MenuSurface(props: MenuSurfaceProps): JSX.Element {
     <div
       ref={ref}
       className="dci-menu"
+      role={role}
+      aria-label={ariaLabel}
+      tabIndex={-1}
+      onKeyDown={handleKeyDown}
       style={{
         left: pos?.left ?? 0,
         top: pos?.top ?? 0,
@@ -164,14 +182,5 @@ export function MenuSurface(props: MenuSurfaceProps): JSX.Element {
       {wrapViewport ? <div className="dci-viewport">{children}</div> : children}
     </div>,
     document.body,
-  );
-}
-
-/** 官方菜单项选中勾（描边勾，14-16）。 */
-export function MenuCheck({ size = 16 }: { size?: number }): JSX.Element {
-  return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <path d="M3 8.5L6.5 12L13 4.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
   );
 }

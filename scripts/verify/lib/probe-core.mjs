@@ -284,6 +284,7 @@ export function assertPopup(probe, info, label, exp) {
     if (r.w < 80) problems.push('popup width ' + round(r.w))
     if (r.l < -0.5 || r.t < -0.5 || r.r > info.vm.w + 0.5 || r.b > info.vm.h + 0.5) problems.push('popup not fully inside viewport')
     if (info.relation === 'overlap') problems.push('popup overlaps card')
+    if (expectations.maxRight !== undefined && r.r > expectations.maxRight + 2) problems.push('popup right ' + round(r.r) + ' > ' + round(expectations.maxRight))
     if (expectations.relationIn && expectations.relationIn.indexOf(info.relation) < 0) problems.push('popup relation ' + info.relation + ' not in ' + JSON.stringify(expectations.relationIn))
     if (expectations.adaptive === true) {
       if (info.adaptive !== true) problems.push('anchor missing data-adaptive')

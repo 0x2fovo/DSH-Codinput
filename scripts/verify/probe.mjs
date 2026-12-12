@@ -2,20 +2,6 @@
 /**
  * DSH-Codinput runtime acceptance probe (headless Edge + CDP, zero npm deps).
  *
- * Boots (or attaches to) an isolated DSH web host 0.2.2-rc.3 whose web profile
- * link-installs this repo as the dsh-codinput plugin, then verifies against the
- * real runtime:
- *
- *   H*  load health (__dshCodinputErrs / __dshCodinputShell / single surface)
- *   N*  normal form: official slash-menu geometry, /model popup, Escape close
- *   F*  float form: adaptive overlay host (data-mode=dd + data-placement) for a
- *       card near top/bottom/left, /model popup, menu follows a live drag
- *   S*  side form: surface inside the right sidebar tab, draft retained on the
- *       live normal -> side switch, slash menu + /model popup to the LEFT of the
- *       sidebar pane (message area), draft retained on the live side -> normal
- *   D*  draft retention: normal -> float -> normal (reload switches) and the
- *       fast normal -> float drag (<500ms after typing, live remount)
- *
  * Usage:
  *   node scripts/verify/probe.mjs                 # spawn own isolated host (:3099)
  *   node scripts/verify/probe.mjs --url <URL>     # attach to a running host
@@ -27,137 +13,24 @@
  *
  * Report: scripts/verify/out/latest.json ; screenshots: scripts/verify/out/*.png
  */
-import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { launchBrowser, Page } from './lib/cdp.mjs'
-import { prepareHost, startHost } from './lib/probe-host.mjs'
-import { Probe, TIMEOUTS, assertMenu, assertPopup, sleep } from './lib/probe-core.mjs'
+import { TIMEOUTS, assertMenu, assertPopup, sleep } from './lib/probe-core.mjs'
+import { collectConsoleErrors, runProbe } from './lib/probe-runner.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '..', '..')
 const OUT = join(HERE, 'out')
 
-const CLI = parseArgs(process.argv.slice(2))
-if (CLI.help) {
-  console.log('node scripts/verify/probe.mjs [--url <host-url>] [--keep-open] [--headful]')
-  process.exit(0)
-}
-
-function parseArgs(argv) {
-  const args = { url: process.env.DCI_URL || '', keepOpen: false, headful: false, help: false }
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i]
-    if (a === '--url') args.url = argv[++i] || ''
-    else if (a === '--keep-open') args.keepOpen = true
-    else if (a === '--headful') args.headful = true
-    else if (a === '--help' || a === '-h') args.help = true
-  }
-  return args
-}
-
-function clientFingerprint() {
-  const path = join(REPO, 'lib', 'client.js')
-  if (!existsSync(path)) return { bytes: 0, sha256: 'missing', mtime: 'missing' }
-  const bytes = readFileSync(path)
-  return {
-    bytes: bytes.length,
-    sha256: createHash('sha256').update(bytes).digest('hex'),
-    mtime: new Date(statSync(path).mtimeMs).toISOString(),
-  }
-}
-
-async function safeEval(page, expr) {
-  try { return await page.eval(expr) } catch (e) { void e; return null }
-}
-
-async function main() {
-  mkdirSync(OUT, { recursive: true })
-  const artifact = clientFingerprint()
-  console.log('== DSH-Codinput runtime probe ==')
-  console.log('repo:     ' + REPO)
-  console.log('artifact: lib/client.js ' + artifact.bytes + ' B sha256=' + artifact.sha256 + ' mtime=' + artifact.mtime)
-
-  let host
-  let hostStarted = false
-  if (CLI.url) {
-    host = { url: CLI.url, child: null }
-    console.log('host:     attaching to ' + CLI.url)
-  } else {
-    host = prepareHost(REPO)
-    if (host.error) {
-      console.error('HARNESS ERROR: ' + host.error)
-      if (host.setupHint) console.error('setup: ' + host.setupHint)
-      process.exit(3)
-    }
-    console.log('host:     booting isolated DSH_HOME=' + host.hostHome + ' port=' + host.port)
-    host = await startHost(host)
-    if (host.error) {
-      console.error('HARNESS ERROR: ' + host.error)
-      process.exit(3)
-    }
-    hostStarted = true
-    console.log('host:     ' + host.url)
-  }
-
-  let browser
-  let page
-  try {
-    browser = await launchBrowser({ port: Number(process.env.CDP_PORT || 9342), headless: !CLI.headful })
-    page = await Page.create(browser.browser)
-    await page.send('Emulation.setFocusEmulationEnabled', { enabled: true })
-    await page.send('Page.bringToFront')
-  } catch (error) {
-    console.error('HARNESS ERROR: browser launch failed: ' + (error instanceof Error ? error.stack : String(error)))
-    process.exit(3)
-  }
-  console.log('browser:  ' + (CLI.headful ? 'headed' : 'headless') + ' Edge, CDP :' + browser.port)
-
-  const probe = new Probe(page, OUT)
-  probe.url = host.url
-  page.cdp.on(msg => {
-    if (msg.sessionId !== page.sessionId) return
-    if (msg.method === 'Runtime.exceptionThrown') {
-      const d = msg.params.exceptionDetails || {}
-      probe.consoleErrors.push({ type: 'pageerror', text: String((d.exception && d.exception.description) || d.text || '') })
-    } else if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') {
-      const args = msg.params.args || []
-      probe.consoleErrors.push({ type: 'console.error', text: String(args.map(a => (a.value !== undefined ? a.value : (a.description || a.type))).join(' ')).slice(0, 400) })
-    }
-  })
-
-  const finish = async code => {
-    await probe.shot('probe-last')
-    const summary = { pass: 0, fail: 0 }
-    for (const r of probe.results) summary[r.pass ? 'pass' : 'fail'] += 1
-    const report = {
-      generatedAt: new Date().toISOString(),
-      host: host.url,
-      artifact: artifact,
-      browser: { headless: !CLI.headful, cdpPort: browser.port },
-      viewport: await safeEval(page, '(function () { return { w: innerWidth, h: innerHeight } })()'),
-      summary: summary,
-      checks: probe.results,
-      consoleErrors: probe.consoleErrors.slice(0, 30),
-      screenshots: probe.shots,
-    }
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-    writeFileSync(join(OUT, 'probe-' + stamp + '.json'), JSON.stringify(report, null, 2))
-    writeFileSync(join(OUT, 'latest.json'), JSON.stringify(report, null, 2))
-    console.log('')
-    console.log('== summary: ' + summary.pass + ' passed, ' + summary.fail + ' failed ==')
-    for (const r of probe.results) if (!r.pass) console.log('  FAIL ' + r.id + ' ' + r.name + ' :: ' + JSON.stringify(r.detail).slice(0, 700))
-    console.log('report:      scripts/verify/out/latest.json')
-    console.log('screenshots: scripts/verify/out/')
-    if (!CLI.keepOpen) {
-      await browser.close().catch(() => {})
-      if (hostStarted && host.child) { try { host.child.kill() } catch (e) { void e } }
-    }
-    process.exit(code)
-  }
-
-  try {
+const exitCode = await runProbe({
+  title: 'DSH-Codinput runtime probe',
+  usage: 'node scripts/verify/probe.mjs [--url <host-url>] [--keep-open] [--headful]',
+  repoDir: REPO,
+  outDir: OUT,
+  latestFilename: 'latest.json',
+  stampedPrefix: 'probe',
+  finalShotName: 'probe-last',
+  run: async ({ probe, page, host }) => {
     await page.navigate(host.url)
     await probe.waitReady('initial load')
     await probe.resetEnvironment()
@@ -307,10 +180,10 @@ async function main() {
       await probe.page.insertText('-SIDE')
       await sleep(700)
       const text = await probe.ev('(function () { return window.__dci.editorText() })()')
-      const host = await probe.ev('(function () { return window.__dci.hostDraft() })()')
+      const hostDraft = await probe.ev('(function () { return window.__dci.hostDraft() })()')
       probe.assert(text === MARK + '-SIDE', 'side typing not in editor', { text: text })
-      probe.assert(host === MARK + '-SIDE', 'side typing not synced to host draft', { host: host })
-      return { text: text, host: host }
+      probe.assert(hostDraft === MARK + '-SIDE', 'side typing not synced to host draft', { host: hostDraft })
+      return { text: text, host: hostDraft }
     })
     await probe.check('S3', 'draft: closing the Codinput tab returns to normal form with draft intact', async () => {
       const info = await probe.closeSidebarTab()
@@ -336,7 +209,7 @@ async function main() {
       const popup = result.popup
       const paneLeft = popup.pane ? popup.pane.l : (popup.card ? popup.card.l : undefined)
       probe.assert(popup.found === true, 'popup not found', popup)
-      return assertPopup(probe, popup, 'side /model popup', { relationIn: ['left', 'top', 'bottom'], adaptive: true })
+      return assertPopup(probe, popup, 'side /model popup', { relationIn: ['left', 'top', 'bottom'], adaptive: true, maxRight: paneLeft })
     })
     await probe.shot('form-side-popup')
     await probe.closeOverlays()
@@ -358,11 +231,11 @@ async function main() {
       await probe.helpers()
       await sleep(500)
       const editor = await probe.ev('(function () { return window.__dci.editorText() })()')
-      const host = await probe.ev('(function () { return window.__dci.hostDraft() })()')
+      const hostDraft = await probe.ev('(function () { return window.__dci.hostDraft() })()')
       probe.assert(elapsed < 500, 'drag started ' + elapsed + 'ms after typing (expected <500ms)')
       probe.assert(editor === marker, 'draft lost on fast normal -> float switch', { editor: editor, marker: marker, elapsed: elapsed })
-      probe.assert(host === marker, 'host draft lost on fast switch', { host: host, marker: marker })
-      return { dragStartedAfterTypingMs: elapsed, floatMountLatencyMs: mountLatency, editor: editor, host: host }
+      probe.assert(hostDraft === marker, 'host draft lost on fast switch', { host: hostDraft, marker: marker })
+      return { dragStartedAfterTypingMs: elapsed, floatMountLatencyMs: mountLatency, editor: editor, host: hostDraft }
     })
     await probe.check('D3', 'draft: float -> normal by dragging back into the dock zone', async () => {
       const isFloat = await probe.ev('(function () { var s = document.querySelector(".dci-surface"); return !!s && s.getAttribute("data-float") === "true" })()')
@@ -387,27 +260,13 @@ async function main() {
     // ---------------------------------------------------------- final health
     await probe.check('H4', 'no plugin errors and no plugin-related console/page errors after full run', async () => {
       const errs = await probe.ev('(function () { return window.__dshCodinputErrs || [] })()')
-      const relevant = probe.consoleErrors.filter(e => /codinput|dci-/i.test(String(e.text || '')))
+      const consoleErrors = collectConsoleErrors(page)
+      const relevant = consoleErrors.filter(e => /codinput|dci-/i.test(String(e.text || '')))
       probe.assert(errs.length === 0, 'plugin errors recorded', { errs: errs.slice(0, 5) })
       probe.assert(relevant.length === 0, 'console/page errors mentioning the plugin', { relevant: relevant.slice(0, 5) })
-      return { pluginErrors: errs.length, consoleErrors: probe.consoleErrors.length }
+      return { pluginErrors: errs.length, consoleErrors: consoleErrors.length }
     })
-
-    const failed = probe.results.filter(r => !r.pass).length
-    await finish(failed === 0 ? 0 : 1)
-  } catch (error) {
-    console.error('HARNESS ERROR: ' + (error instanceof Error ? error.stack : String(error)))
-    try {
-      const snap = await probe.ev('(function () { return window.__dci ? window.__dci.sidebarInfo() : null })()')
-      console.error('state at failure: ' + JSON.stringify(snap))
-      await probe.shot('probe-error')
-    } catch (e) { void e }
-    probe.record('X0', 'harness completed without uncaught error', false, String(error))
-    await finish(3)
-  }
-}
-
-main().catch(error => {
-  console.error(error)
-  process.exit(3)
+  },
 })
+
+process.exit(exitCode)

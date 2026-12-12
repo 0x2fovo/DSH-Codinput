@@ -13,7 +13,9 @@
  *    内凹边缘高光方向（rim）与随倾角滑动的镜面微高光中心（glare）。
  */
 
-/** 3D 透视视距（px，与 styles.ts 的 perspective() 一致）。 */
+import { clamp } from './util';
+
+/** 3D 透视视距（px，经 FloatingShell 注入 `--dci-3d-perspective` 给 styles/float.ts 的 perspective()）。 */
 export const FLOAT3D_PERSPECTIVE = 1150;
 /** 球面静止倾角上限（deg）：克制角度以兼顾空间感与编辑器文字清晰度。 */
 export const MAX_SPHERE_ROT_Y = 9.5;
@@ -86,10 +88,6 @@ export interface Float3dPose {
   glareOpacity: number;
 }
 
-function clamp(v: number, lo: number, hi: number): number {
-  return Math.min(hi, Math.max(lo, v));
-}
-
 function softCap(value: number, limit: number): number {
   if (limit <= 0 || value === 0) return 0;
   return limit * Math.tanh(value / limit) + 0;
@@ -97,10 +95,14 @@ function softCap(value: number, limit: number): number {
 
 /** 视口中心相对偏移（归一化到 [-1, 1]）。 */
 function normalizedOffset(box: Float3dBox, vp: Float3dViewport): { dx: number; dy: number; nx: number; ny: number } {
-  const vw = Math.max(1, vp.vw);
-  const vh = Math.max(1, vp.vh);
-  const cx = box.x + box.w / 2;
-  const cy = box.y + box.h / 2;
+  const vw = Number.isFinite(vp.vw) ? Math.max(1, vp.vw) : 1;
+  const vh = Number.isFinite(vp.vh) ? Math.max(1, vp.vh) : 1;
+  const bx = Number.isFinite(box.x) ? box.x : 0;
+  const by = Number.isFinite(box.y) ? box.y : 0;
+  const bw = Number.isFinite(box.w) ? box.w : 0;
+  const bh = Number.isFinite(box.h) ? box.h : 0;
+  const cx = bx + bw / 2;
+  const cy = by + bh / 2;
   const dx = cx - vw / 2;
   const dy = cy - vh / 2;
   return {
@@ -118,16 +120,18 @@ function normalizedOffset(box: Float3dBox, vp: Float3dViewport): { dx: number; d
  * - 居中（dx = 0, dy = 0）→ 严格 0°，保证居中编辑时完全平正清晰。
  */
 export function computeSphericalTarget(box: Float3dBox, vp: Float3dViewport): { rotX: number; rotY: number; z: number } {
+  const vw = Number.isFinite(vp.vw) ? Math.max(1, vp.vw) : 1;
+  const vh = Number.isFinite(vp.vh) ? Math.max(1, vp.vh) : 1;
   const { dx, dy, nx, ny } = normalizedOffset(box, vp);
-  const radiusX = Math.max(360, vp.vw * 0.95);
-  const radiusY = Math.max(320, vp.vh * 0.95);
+  const radiusX = Math.max(360, vw * 0.95);
+  const radiusY = Math.max(320, vh * 0.95);
   const rawRotY = -Math.atan(dx / radiusX) * RAD_TO_DEG;
   const rawRotX = Math.atan(dy / radiusY) * RAD_TO_DEG;
   const r2 = Math.min(1, nx * nx + ny * ny);
   return {
-    rotX: softCap(rawRotX, MAX_SPHERE_ROT_X),
-    rotY: softCap(rawRotY, MAX_SPHERE_ROT_Y),
-    z: MAX_SPHERE_Z * r2,
+    rotX: Number.isFinite(rawRotX) ? softCap(rawRotX, MAX_SPHERE_ROT_X) : 0,
+    rotY: Number.isFinite(rawRotY) ? softCap(rawRotY, MAX_SPHERE_ROT_Y) : 0,
+    z: Number.isFinite(r2) ? MAX_SPHERE_Z * r2 : 0,
   };
 }
 
@@ -190,15 +194,8 @@ export function computeCombinedTarget(
   };
 }
 
-function stepChannel(pos: number, vel: number, target: number, k: number, c: number, dt: number): [number, number] {
-  const acc = (target - pos) * k - vel * c;
-  const nextVel = vel + acc * dt;
-  const nextPos = pos + nextVel * dt;
-  return [nextPos, nextVel];
-}
-
 /**
- * 推进一帧弹簧物理（两子步半隐式欧拉，保证大帧间隔下绝对稳定）。
+ * 推进一帧弹簧物理（两子步半隐式欧拉，标量内联更新零元组分配，保证大帧间隔下绝对稳定）。
  * 返回 `true` 表示已完全收敛且无需继续调度下一帧 rAF。
  */
 export function stepFloat3dSpring(
@@ -234,10 +231,17 @@ export function stepFloat3dSpring(
   const target = computeCombinedTarget(box, vp, state, false);
   const subDt = dt * 0.5;
   for (let i = 0; i < 2; i += 1) {
-    [state.rotX, state.vRotX] = stepChannel(state.rotX, state.vRotX, target.rotX, ROT_STIFFNESS, ROT_DAMPING, subDt);
-    [state.rotY, state.vRotY] = stepChannel(state.rotY, state.vRotY, target.rotY, ROT_STIFFNESS, ROT_DAMPING, subDt);
-    [state.z, state.vZ] = stepChannel(state.z, state.vZ, target.z, LIFT_STIFFNESS, LIFT_DAMPING, subDt);
-    [state.lift, state.vLift] = stepChannel(state.lift, state.vLift, target.lift, LIFT_STIFFNESS, LIFT_DAMPING, subDt);
+    state.vRotX += ((target.rotX - state.rotX) * ROT_STIFFNESS - state.vRotX * ROT_DAMPING) * subDt;
+    state.rotX += state.vRotX * subDt;
+
+    state.vRotY += ((target.rotY - state.rotY) * ROT_STIFFNESS - state.vRotY * ROT_DAMPING) * subDt;
+    state.rotY += state.vRotY * subDt;
+
+    state.vZ += ((target.z - state.z) * LIFT_STIFFNESS - state.vZ * LIFT_DAMPING) * subDt;
+    state.z += state.vZ * subDt;
+
+    state.vLift += ((target.lift - state.lift) * LIFT_STIFFNESS - state.vLift * LIFT_DAMPING) * subDt;
+    state.lift += state.vLift * subDt;
   }
   state.lift = clamp(state.lift, 0, 1.15);
 
@@ -324,25 +328,38 @@ const CSS_VARS = [
   '--dci-3d-galpha',
 ] as const;
 
-/** 直接写舞台元素的 CSS 变量（零 React 重渲染）。 */
+const poseVarCache = new WeakMap<HTMLElement, string[]>();
+
+/** 直接写舞台元素的 CSS 变量（零 React 重渲染，跳过未变化字段以减少 CSSOM 写入）。 */
 export function applyFloat3dPose(el: HTMLElement, pose: Float3dPose): void {
   const s = el.style;
-  s.setProperty('--dci-3d-rx', `${pose.rotX.toFixed(2)}deg`);
-  s.setProperty('--dci-3d-ry', `${pose.rotY.toFixed(2)}deg`);
-  s.setProperty('--dci-3d-tz', `${pose.z.toFixed(2)}px`);
-  s.setProperty('--dci-3d-sx', `${pose.shadowX.toFixed(1)}px`);
-  s.setProperty('--dci-3d-sy', `${pose.shadowY.toFixed(1)}px`);
-  s.setProperty('--dci-3d-sblur', `${pose.shadowBlur.toFixed(1)}px`);
-  s.setProperty('--dci-3d-salpha', pose.shadowAlpha.toFixed(3));
-  s.setProperty('--dci-3d-rim-x', `${pose.rimX.toFixed(2)}px`);
-  s.setProperty('--dci-3d-rim-y', `${pose.rimY.toFixed(2)}px`);
-  s.setProperty('--dci-3d-gx', `${pose.glareX.toFixed(1)}%`);
-  s.setProperty('--dci-3d-gy', `${pose.glareY.toFixed(1)}%`);
-  s.setProperty('--dci-3d-galpha', pose.glareOpacity.toFixed(3));
+  let prev = poseVarCache.get(el);
+  if (!prev) {
+    prev = new Array<string>(CSS_VARS.length);
+    poseVarCache.set(el, prev);
+  }
+  const write = (index: number, value: string): void => {
+    if (prev[index] === value) return;
+    prev[index] = value;
+    s.setProperty(CSS_VARS[index], value);
+  };
+  write(0, `${pose.rotX.toFixed(2)}deg`);
+  write(1, `${pose.rotY.toFixed(2)}deg`);
+  write(2, `${pose.z.toFixed(2)}px`);
+  write(3, `${pose.shadowX.toFixed(1)}px`);
+  write(4, `${pose.shadowY.toFixed(1)}px`);
+  write(5, `${pose.shadowBlur.toFixed(1)}px`);
+  write(6, pose.shadowAlpha.toFixed(3));
+  write(7, `${pose.rimX.toFixed(2)}px`);
+  write(8, `${pose.rimY.toFixed(2)}px`);
+  write(9, `${pose.glareX.toFixed(1)}%`);
+  write(10, `${pose.glareY.toFixed(1)}%`);
+  write(11, pose.glareOpacity.toFixed(3));
 }
 
 /** 关闭 3D 悬浮时清除所有内联 CSS 变量，还原纯净平面悬浮。 */
 export function clearFloat3dPose(el: HTMLElement): void {
+  poseVarCache.delete(el);
   const s = el.style;
   for (const name of CSS_VARS) s.removeProperty(name);
 }
@@ -422,14 +439,33 @@ export function parseCssTransformPlane(transform: string): PlaneHomography | nul
   return null;
 }
 
-/** 解析 `getComputedStyle(el).transformOrigin` 的局部坐标（px）；非有限数回退到元素中心。 */
+function parseOriginAxis(token: string | undefined, size: number, axis: 'x' | 'y'): number {
+  const safeSize = Number.isFinite(size) ? size : 0;
+  if (!token) return safeSize / 2;
+  const lower = token.toLowerCase();
+  if (lower === 'center') return safeSize / 2;
+  if (axis === 'x') {
+    if (lower === 'left') return 0;
+    if (lower === 'right') return safeSize;
+  } else {
+    if (lower === 'top') return 0;
+    if (lower === 'bottom') return safeSize;
+  }
+  if (lower.endsWith('%')) {
+    const pct = parseFloat(lower.slice(0, -1));
+    return Number.isFinite(pct) ? (pct / 100) * safeSize : safeSize / 2;
+  }
+  const px = parseFloat(lower);
+  return Number.isFinite(px) ? px : safeSize / 2;
+}
+
+/** 解析 `getComputedStyle(el).transformOrigin` 的局部坐标（px，含百分比/关键字）；非有限数回退到元素中心。 */
 export function parseTransformOrigin(origin: string, fallbackW: number, fallbackH: number): { x: number; y: number } {
-  const parts = origin.trim().split(/\s+/);
-  const ox = parts.length > 0 ? parseFloat(parts[0]) : NaN;
-  const oy = parts.length > 1 ? parseFloat(parts[1]) : NaN;
+  const trimmed = origin.trim();
+  const parts = trimmed ? trimmed.split(/\s+/) : [];
   return {
-    x: Number.isFinite(ox) ? ox : fallbackW / 2,
-    y: Number.isFinite(oy) ? oy : fallbackH / 2,
+    x: parseOriginAxis(parts[0], fallbackW, 'x'),
+    y: parseOriginAxis(parts[1], fallbackH, 'y'),
   };
 }
 

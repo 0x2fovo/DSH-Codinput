@@ -10,8 +10,8 @@ import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-export function repoRootWin(repo) {
-  return repo.split('/').join('\\')
+export function toHostEnvPath(targetPath) {
+  return process.platform === 'win32' ? targetPath.split('/').join('\\') : targetPath
 }
 
 export function prepareHost(repo) {
@@ -27,8 +27,8 @@ export function prepareHost(repo) {
     })
   }
   if (!existsSync(join(hostHome, 'profiles', 'web', 'package.json'))) {
-    const add = spawnSync(process.execPath, [bin, 'plugin', '--profile', 'web', 'add', 'link:' + repoRootWin(repo)], {
-      env: Object.assign({}, process.env, { DSH_HOME: hostHome.split('/').join('\\') }),
+    const add = spawnSync(process.execPath, [bin, 'plugin', '--profile', 'web', 'add', 'link:' + toHostEnvPath(repo)], {
+      env: Object.assign({}, process.env, { DSH_HOME: toHostEnvPath(hostHome) }),
       encoding: 'utf8',
       timeout: 180000,
     })
@@ -46,7 +46,7 @@ export function startHost(host) {
     // (the historical N1/F/S flake). The endpoint is a local discard port, so no
     // request ever leaves the machine and no real credential is read.
     const isolatedEnv = Object.assign({}, process.env, {
-      DSH_HOME: host.hostHome.split('/').join('\\'),
+      DSH_HOME: toHostEnvPath(host.hostHome),
       DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY || 'dci-verify-placeholder',
       DEEPSEEK_BASE_URL: process.env.DEEPSEEK_BASE_URL || 'http://127.0.0.1:9',
     })
@@ -58,7 +58,18 @@ export function startHost(host) {
     })
     let buffer = ''
     let settled = false
-    const finish = value => { if (!settled) { settled = true; resolvePromise(value) } }
+    let timer = null
+    const finish = value => {
+      if (settled) return
+      settled = true
+      if (timer !== null) {
+        clearTimeout(timer)
+        timer = null
+      }
+      child.stdout.off('data', onData)
+      child.stderr.off('data', onData)
+      resolvePromise(value)
+    }
     const onData = chunk => {
       buffer += chunk.toString()
       const match = buffer.match(/http:\/\/127\.0\.0\.1:\d+\/\?token=[\w-]+/)
@@ -67,7 +78,12 @@ export function startHost(host) {
     child.stdout.on('data', onData)
     child.stderr.on('data', onData)
     child.on('error', error => finish(Object.assign({}, host, { error: String(error) })))
-    child.on('exit', code => { if (!settled) finish(Object.assign({}, host, { error: 'host exited early (code ' + code + '): ' + buffer.slice(-800) })) })
-    setTimeout(() => finish(Object.assign({}, host, { error: 'host did not print a URL in 90s: ' + buffer.slice(-800) })), 90000)
+    child.on('exit', code => {
+      if (!settled) finish(Object.assign({}, host, { error: 'host exited early (code ' + code + '): ' + buffer.slice(-800) }))
+    })
+    timer = setTimeout(
+      () => finish(Object.assign({}, host, { error: 'host did not print a URL in 90s: ' + buffer.slice(-800) })),
+      90000,
+    )
   })
 }

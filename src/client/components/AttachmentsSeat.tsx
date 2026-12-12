@@ -17,10 +17,10 @@ import type {
   SlotEntryLike,
   UseProjection,
 } from '../host-types';
-import { addFilesToDraft } from '../attachments';
+import { addFilesToDraft, fileSizeText } from '../attachments';
 import { t } from '../i18n';
 import { useService } from '../services';
-import { AttachmentRail, fileSizeText } from './AttachmentRail';
+import { AttachmentRail } from './AttachmentRail';
 import { InputSingleSlot } from './InputSlotSeat';
 import { entryInjectFailed, firstComponentEntry, useSlotEntries } from './slotEntry';
 import { useSnapshot } from './useSnapshot';
@@ -71,13 +71,12 @@ export interface AttachmentsSeatProps {
 /**
  * 附件座位渲染：官方条目优先，回退自绘轨道。
  */
-export function AttachmentsSeat(props: AttachmentsSeatProps): JSX.Element | null {
-  const { sessionId, state, actions, standard, useProjection, disabled, machineBusy, onNotify } = props;
+function AttachmentsSeatCore(
+  props: Omit<AttachmentsSeatProps, 'useProjection'> & { imageLimits: ImageLimitsLike | undefined },
+): JSX.Element | null {
+  const { sessionId, state, actions, standard, imageLimits, disabled, machineBusy, onNotify } = props;
   const conversation = useService('conversation') as ConversationFace | undefined;
   const uploads = useSnapshot(conversation?.fileUploads) as Record<string, UploadLike> | undefined;
-  // 组件订阅宿主投影（imageLimits）与 observable（fileUploads）必须在顶层、
-  // 且只在 useProjection 存在时调用——bar 条目的 standard 面恒定，故调用序稳定。
-  const imageLimits = useProjection ? (useProjection('imageLimits') as ImageLimitsLike | undefined) : undefined;
 
   const attachments = useMemo(() => {
     const ids = state?.attachmentIds ?? EMPTY_IDS;
@@ -148,4 +147,19 @@ export function AttachmentsSeat(props: AttachmentsSeatProps): JSX.Element | null
       fallbackOnMissing
     />
   );
+}
+
+function AttachmentsSeatWithProjection(props: AttachmentsSeatProps & { useProjection: UseProjection }): JSX.Element | null {
+  const imageLimits = props.useProjection('imageLimits') as ImageLimitsLike | undefined;
+  return <AttachmentsSeatCore {...props} imageLimits={imageLimits} />;
+}
+
+/**
+ * 附件座位渲染：官方条目优先，回退自绘轨道。
+ */
+export function AttachmentsSeat(props: AttachmentsSeatProps): JSX.Element | null {
+  if (typeof props.useProjection === 'function') {
+    return <AttachmentsSeatWithProjection {...props} useProjection={props.useProjection} />;
+  }
+  return <AttachmentsSeatCore {...props} imageLimits={undefined} />;
 }

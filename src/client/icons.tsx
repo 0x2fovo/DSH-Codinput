@@ -2,7 +2,7 @@
 
 import type { JSX } from 'react';
 
-interface IconProps {
+export interface IconProps {
   size?: number;
   className?: string;
 }
@@ -90,9 +90,9 @@ const OFFICIAL_SHIELD_CHECK =
   'M12.1654 5.7552L8.9447 9.41475C8.73044 9.65816 8.53628 9.8804 8.35774 10.0423C8.1713 10.2114 7.94235 10.3717 7.64016 10.4254C7.48207 10.4535 7.32 10.4552 7.16151 10.4294C6.85843 10.3801 6.62728 10.2223 6.43836 10.0559C6.25752 9.89653 6.06037 9.67732 5.84264 9.43705L4.72925 8.20897L5.63557 7.38707L6.74897 8.61594C6.98603 8.87755 7.12974 9.03533 7.24673 9.13839C7.31033 9.19443 7.34485 9.21476 7.35823 9.22122C7.38068 9.22484 7.40352 9.22515 7.42593 9.22122C7.40522 9.22502 7.42893 9.23294 7.53583 9.136C7.65132 9.03126 7.79316 8.87139 8.02643 8.60638L11.2479 4.94763L12.1654 5.7552Z';
 
 /** 官方权限 glyph：read-only（盾+勾）。 */
-export function IconShieldCheckOfficial({ size }: { size?: number }): JSX.Element {
+export function IconShieldCheckOfficial({ size = 16, className }: IconProps): JSX.Element {
   return (
-    <svg width={size ?? 16} height={size ?? 16} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className} aria-hidden="true">
       <path d={OFFICIAL_SHIELD} stroke="currentColor" strokeWidth="1.31831" strokeLinejoin="round" />
       <path d={OFFICIAL_SHIELD_CHECK} fill="currentColor" />
     </svg>
@@ -100,9 +100,9 @@ export function IconShieldCheckOfficial({ size }: { size?: number }): JSX.Elemen
 }
 
 /** 官方权限 glyph：workspace-write（盾+横线+铅笔，全 fill）。 */
-export function IconShieldWriteOfficial({ size }: { size?: number }): JSX.Element {
+export function IconShieldWriteOfficial({ size = 16, className }: IconProps): JSX.Element {
   return (
-    <svg width={size ?? 16} height={size ?? 16} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className} aria-hidden="true">
       <path
         d="M8.08887 0.251709C8.20479 0.23085 8.32486 0.241168 8.43652 0.282959L15.0215 2.75171C15.2787 2.84819 15.4492 3.09414 15.4492 3.3689V7.0105C15.4492 7.10986 15.4441 7.2081 15.4414 7.30542C15.0285 7.07175 14.5905 6.87695 14.1309 6.73022V3.82495L8.20508 1.60327L2.2793 3.82495V7.0105C2.27936 9.7171 3.4745 11.5379 5.02734 12.7947C5.01025 12.9942 5 13.1962 5 13.4001C5.00001 13.7617 5.02722 14.1169 5.08008 14.4636C2.91555 13.0393 0.961014 10.752 0.960938 7.0105V3.3689C0.960938 3.09417 1.13146 2.84821 1.38867 2.75171L7.97461 0.282959L8.08887 0.251709Z"
         fill="currentColor"
@@ -116,9 +116,9 @@ export function IconShieldWriteOfficial({ size }: { size?: number }): JSX.Elemen
 }
 
 /** 官方权限 glyph：danger-full-access（盾+两道竖杠）。 */
-export function IconShieldBarsOfficial({ size }: { size?: number }): JSX.Element {
+export function IconShieldBarsOfficial({ size = 16, className }: IconProps): JSX.Element {
   return (
-    <svg width={size ?? 16} height={size ?? 16} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className} aria-hidden="true">
       <path d={OFFICIAL_SHIELD} stroke="currentColor" strokeWidth="1.31831" strokeLinejoin="round" />
       <path d="M9.10094 4.5V8.75939H7.59888V4.5H9.10094Z" fill="currentColor" />
       <path d="M9.10094 9.8114V11.5H7.59888V9.8114H9.10094Z" fill="currentColor" />
@@ -127,9 +127,9 @@ export function IconShieldBarsOfficial({ size }: { size?: number }): JSX.Element
 }
 
 /** 官方 IconWarningOutline16（风险确认弹层的警示 glyph，viewBox 14）。 */
-export function IconWarningOfficial({ size }: { size?: number }): JSX.Element {
+export function IconWarningOfficial({ size = 18, className }: IconProps): JSX.Element {
   return (
-    <svg width={size ?? 18} height={size ?? 18} viewBox="0 0 14 14" fill="none" aria-hidden="true">
+    <svg width={size} height={size} viewBox="0 0 14 14" fill="none" className={className} aria-hidden="true">
       <path d="M6.3002 3.32843L7.69986 3.32843L7.69986 7.79657H6.3002L6.3002 3.32843Z" fill="currentColor" />
       <path d="M6.3002 9.01935H7.69986V10.6711H6.3002V9.01935Z" fill="currentColor" />
       <path
@@ -141,9 +141,9 @@ export function IconWarningOfficial({ size }: { size?: number }): JSX.Element {
 }
 
 /** 官方发送箭头（primary 按钮，fill，viewBox 16）。 */
-export function IconSendOfficial({ size }: { size?: number }): JSX.Element {
+export function IconSendOfficial({ size = 16, className }: IconProps): JSX.Element {
   return (
-    <svg width={size ?? 16} height={size ?? 16} viewBox="0 0 16 16" aria-hidden="true">
+    <svg width={size} height={size} viewBox="0 0 16 16" className={className} aria-hidden="true">
       <path
         d="M8.3125 0.980183C8.66767 1.0531 8.97902 1.20418 9.2627 1.43233C9.48724 1.61297 9.73029 1.85793 9.97949 2.10714L14.707 6.83468L13.293 8.24874L9 3.95577V15.0417H7V3.95577L2.70703 8.24874L1.29297 6.83468L6.02051 2.10714C6.26971 1.85793 6.51277 1.61297 6.7373 1.43233C6.97662 1.23986 7.28445 1.04402 7.6875 0.980183C7.8973 0.947006 8.1031 0.95516 8.3125 0.980183Z"
         fill="currentColor"
@@ -153,9 +153,9 @@ export function IconSendOfficial({ size }: { size?: number }): JSX.Element {
 }
 
 /** 官方停止方块（primary 按钮的 busy 形态，fill）。 */
-export function IconStopOfficial({ size }: { size?: number }): JSX.Element {
+export function IconStopOfficial({ size = 16, className }: IconProps): JSX.Element {
   return (
-    <svg width={size ?? 16} height={size ?? 16} viewBox="0 0 16 16" aria-hidden="true">
+    <svg width={size} height={size} viewBox="0 0 16 16" className={className} aria-hidden="true">
       <rect x="3" y="3" width="10" height="10" rx="3" fill="currentColor" />
     </svg>
   );
@@ -166,21 +166,30 @@ export function IconStopOfficial({ size }: { size?: number }): JSX.Element {
  * currentColor，与 primitives Icon*Outline16 同尺度——接受 size，命令
  * 菜单里按官方语义渲染为 <icon size={16}/>）。
  */
-export function IconCodinputCommand16({ size = 16, className }: { size?: number; className?: string }): JSX.Element {
+export function IconCodinputCommand16({ size = 16, className }: IconProps): JSX.Element {
+  return <IconBrand size={size} className={className} />;
+}
+
+const FILE_BODY =
+  'M8.48924 28H19.5108C21.6479 28 22.7165 28 23.5594 27.6509C24.6833 27.1853 25.5762 26.2924 26.0417 25.1685C26.3909 24.3256 26.3909 23.257 26.3909 21.1199V8.79443C26.3909 8.32877 26.3909 8.09593 26.3471 7.87507C26.2887 7.58058 26.173 7.30042 26.0067 7.05048C25.882 6.86303 25.7177 6.69799 25.3893 6.36792L20.0611 1.01354C19.7304 0.681235 19.5651 0.515081 19.3769 0.38885C19.126 0.220541 18.8443 0.103463 18.5481 0.0443412C18.3259 0 18.0915 0 17.6226 0H8.48924C6.35209 0 5.28351 0 4.4406 0.349145C3.31672 0.814671 2.4238 1.70759 1.95828 2.83147C1.60913 3.67438 1.60913 4.74296 1.60913 6.88011V21.1199C1.60913 23.257 1.60913 24.3256 1.95828 25.1685C2.4238 26.2924 3.31672 27.1853 4.4406 27.6509C5.28351 28 6.35209 28 8.48924 28Z';
+const FILE_FOLD =
+  'M26.3909 7.37445L19.0525 0V3.77445C19.0525 4.89271 19.0525 5.45184 19.2352 5.89289C19.4788 6.48096 19.946 6.94818 20.5341 7.19176C20.9751 7.37445 21.5342 7.37445 22.6525 7.37445H26.3909Z';
+
+/** 官方 FileTypeIcon 的通用文件 glyph（28×28 视图框，fill 自带轮廓）。 */
+export function FileGlyph({ size = 28, className }: IconProps): JSX.Element {
   return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={2}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      className={className}
-      aria-hidden="true"
-    >
-      {BRAND_MARK}
+    <svg width={size} height={size} viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+      <path d={FILE_BODY} fill="currentColor" />
+      <path d={FILE_FOLD} fill="var(--dsw-static-neutral-00, #fff)" fillOpacity="0.7" />
+    </svg>
+  );
+}
+
+/** 菜单/选择器项选中勾（描边勾，14-16）。 */
+export function MenuCheck({ size = 16, className }: IconProps): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className} aria-hidden="true">
+      <path d="M3 8.5L6.5 12L13 4.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }

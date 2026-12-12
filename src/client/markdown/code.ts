@@ -64,7 +64,7 @@ import xml from 'highlight.js/lib/languages/xml';
 import yaml from 'highlight.js/lib/languages/yaml';
 import type { Tokens } from 'marked';
 import { t } from '../i18n';
-import { copyTextToClipboard } from './index';
+import { copyTextToClipboard } from './clipboard';
 import { escapeHtml, safeLanguageClass } from './heavy-shared';
 import { renderMermaidBlock } from './mermaid';
 
@@ -158,14 +158,14 @@ const LANGUAGE_ALIASES: Readonly<Record<string, string>> = {
   text: 'plaintext',
   txt: 'plaintext',
   plain: 'plaintext',
-  'objective-c': 'objectivec',
 };
 
 /** 解析代码块语言：返回 hljs 可高亮的语言名；未知返回空串。 */
 export function resolveHighlightLanguage(raw: string): string {
   const normalized = raw.trim().toLowerCase();
   if (normalized === '') return '';
-  const candidates = [normalized, LANGUAGE_ALIASES[normalized] ?? ''];
+  const alias = Object.prototype.hasOwnProperty.call(LANGUAGE_ALIASES, normalized) ? LANGUAGE_ALIASES[normalized] : '';
+  const candidates = [normalized, alias];
   for (const candidate of candidates) {
     if (candidate === '') continue;
     try {
@@ -213,15 +213,19 @@ export function renderCodeBlock(token: Tokens.Code): string {
   const result = highlightCode(source, requested);
   const { copy } = copyLabels();
   const label = requested === '' ? 'text' : requested;
-  const hljsClass = result.known ? 'hljs ' : '';
-  const languageClass = result.language === '' ? '' : `language-${safeLanguageClass(result.language)}`;
+  const safeLang = result.language === '' ? '' : safeLanguageClass(result.language);
+  const classes = [
+    result.known ? 'hljs' : '',
+    safeLang === '' ? '' : `language-${safeLang}`,
+  ].filter(Boolean);
+  const codeClassAttr = classes.length > 0 ? ` class="${classes.join(' ')}"` : '';
   return [
     '<div class="dci-md-codeblock">',
     '<div class="dci-md-codebar">',
     `<span class="dci-md-codelang">${escapeHtml(label)}</span>`,
     `<button type="button" class="dci-md-copy" title="${escapeHtml(copy)}"><span class="dci-md-copy-glyph" aria-hidden="true"></span><span class="dci-md-copy-text">${escapeHtml(copy)}</span></button>`,
     '</div>',
-    `<pre class="dci-md-pre"><code class="${hljsClass}${languageClass}">${result.html}</code></pre>`,
+    `<pre class="dci-md-pre"><code${codeClassAttr}>${result.html}</code></pre>`,
     '</div>\n',
   ].join('');
 }
@@ -230,18 +234,24 @@ export function renderCodeBlock(token: Tokens.Code): string {
 
 const COPY_FEEDBACK_MS = 1200;
 
-function flashCopied(button: HTMLButtonElement, timers: Set<number>): void {
+function flashCopied(
+  button: HTMLButtonElement,
+  timers: Map<HTMLButtonElement, number>,
+  isDisposed: () => boolean,
+): void {
+  const prev = timers.get(button);
+  if (prev !== undefined) window.clearTimeout(prev);
   const { copy, copied } = copyLabels();
   button.dataset.dciCopied = 'true';
   const text = button.querySelector('.dci-md-copy-text');
   if (text) text.textContent = copied;
   const timer = window.setTimeout(() => {
-    timers.delete(timer);
-    if (!button.isConnected) return;
+    timers.delete(button);
+    if (isDisposed() || !button.isConnected) return;
     delete button.dataset.dciCopied;
     if (text) text.textContent = copy;
   }, COPY_FEEDBACK_MS);
-  timers.add(timer);
+  timers.set(button, timer);
 }
 
 /**
@@ -250,7 +260,8 @@ function flashCopied(button: HTMLButtonElement, timers: Set<number>): void {
  */
 export function activateCodeBlocks(root: HTMLElement): (() => void) | undefined {
   if (!root.querySelector('.dci-md-copy')) return undefined;
-  const timers = new Set<number>();
+  let disposed = false;
+  const timers = new Map<HTMLButtonElement, number>();
   const onClick = (event: Event): void => {
     const target = event.target instanceof Element ? event.target.closest('.dci-md-copy') : null;
     if (!(target instanceof HTMLButtonElement) || !root.contains(target)) return;
@@ -259,13 +270,15 @@ export function activateCodeBlocks(root: HTMLElement): (() => void) | undefined 
     if (!code) return;
     const text = code.textContent ?? '';
     void copyTextToClipboard(text).then((ok) => {
-      if (ok) flashCopied(target, timers);
+      if (!ok || disposed || !target.isConnected) return;
+      flashCopied(target, timers, () => disposed);
     });
   };
   root.addEventListener('click', onClick);
   return () => {
+    disposed = true;
     root.removeEventListener('click', onClick);
-    for (const timer of timers) window.clearTimeout(timer);
+    for (const timer of timers.values()) window.clearTimeout(timer);
     timers.clear();
   };
 }

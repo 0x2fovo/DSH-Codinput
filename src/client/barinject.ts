@@ -12,56 +12,66 @@
  */
 
 import { useCallback, useSyncExternalStore } from 'react';
+import { createEmitter } from './emitter';
 import type { ComposerFileIntakeTarget } from './host-types';
 
-/** bar 条目注入面里插件需要跨树转存的部分（原样引用宿主函数）。 */
+/** bar 条目注入面与 owner 态里插件需要跨树转存的部分（侧栏形态对齐主输入框）。 */
 export interface BarInjectedFace {
   retry?: (failureSeq: number) => void;
   registerFileIntake?: (target: ComposerFileIntakeTarget) => () => void;
   /** 官方 bar owner props.occurrence：侧栏注册文档级粘贴路由时沿用（main/embedded）。 */
   occurrence?: 'main' | 'embedded';
+  disabled?: boolean;
+  blocked?: boolean;
+  placeholder?: string;
 }
 
-const faces = new Map<string, BarInjectedFace>();
-const listeners = new Set<() => void>();
+const faces = new Map<string | undefined, BarInjectedFace>();
+const emitter = createEmitter('barinject');
 
-function keyOf(sessionId: string | undefined): string {
-  return sessionId ?? 'hero';
+function sameBarFace(a: BarInjectedFace | undefined, b: BarInjectedFace): boolean {
+  if (a === b) return true;
+  if (!a) return false;
+  return (
+    a.retry === b.retry &&
+    a.registerFileIntake === b.registerFileIntake &&
+    a.occurrence === b.occurrence &&
+    a.disabled === b.disabled &&
+    a.blocked === b.blocked &&
+    a.placeholder === b.placeholder
+  );
 }
 
-function emit(): void {
-  for (const fn of listeners) fn();
-}
-
-function subscribeBarInjected(fn: () => void): () => void {
-  listeners.add(fn);
-  return () => {
-    listeners.delete(fn);
-  };
-}
-
-/** bar 条目渲染时转存（同一会话后写覆盖：重挂载的条目是最新注入面）。 */
+/** bar 条目渲染时转存（同一会话后写覆盖；字段浅相等时刷新句柄身份但不重复通知）。 */
 export function setBarInjected(sessionId: string | undefined, face: BarInjectedFace): void {
-  faces.set(keyOf(sessionId), face);
-  emit();
+  const prev = faces.get(sessionId);
+  if (prev === face) return;
+  faces.set(sessionId, face);
+  if (sameBarFace(prev, face)) return;
+  emitter.emit();
 }
 
 /** 取某会话的 bar 注入面（侧栏 body 调用；没有则 undefined）。 */
 export function getBarInjected(sessionId: string | undefined): BarInjectedFace | undefined {
-  return faces.get(keyOf(sessionId));
+  return faces.get(sessionId);
 }
 
 /** bar 条目卸载时清理——只清自己写的那一份（按对象身份）。 */
 export function clearBarInjected(sessionId: string | undefined, face: BarInjectedFace): void {
-  const key = keyOf(sessionId);
-  if (faces.get(key) === face) {
-    faces.delete(key);
-    emit();
+  if (faces.get(sessionId) === face) {
+    faces.delete(sessionId);
+    emitter.emit();
   }
+}
+
+/** 插件卸载时清空所有转存的 bar 注入面与订阅。 */
+export function clearBarInjectedAll(): void {
+  faces.clear();
+  emitter.clear();
 }
 
 /** 侧栏 body 的 react 侧读取：bar 条目晚于侧栏挂载时（开标签即启用）也能同步拿到面。 */
 export function useBarInjected(sessionId: string | undefined): BarInjectedFace | undefined {
   const getSnapshot = useCallback(() => getBarInjected(sessionId), [sessionId]);
-  return useSyncExternalStore(subscribeBarInjected, getSnapshot, getSnapshot);
+  return useSyncExternalStore(emitter.subscribe, getSnapshot, getSnapshot);
 }

@@ -49,7 +49,14 @@ let queue: Promise<void> = Promise.resolve();
 
 /** 首次需要时 import('mermaid')（esbuild 打包成单文件内的惰性模块初始化）。 */
 function loadMermaid(): Promise<MermaidApi> {
-  mermaidPromise ??= import('mermaid').then((module) => module.default);
+  if (!mermaidPromise) {
+    mermaidPromise = import('mermaid')
+      .then((module) => module.default)
+      .catch((error) => {
+        mermaidPromise = null;
+        throw error;
+      });
+  }
   return mermaidPromise;
 }
 
@@ -91,7 +98,13 @@ async function ensureMermaid(theme: MermaidTheme): Promise<MermaidApi> {
       htmlLabels: false,
       flowchart: { useMaxWidth: true },
       sequence: { useMaxWidth: true },
+      class: { useMaxWidth: true },
+      state: { useMaxWidth: true },
+      er: { useMaxWidth: true },
       gantt: { useMaxWidth: true },
+      pie: { useMaxWidth: true },
+      journey: { useMaxWidth: true },
+      gitGraph: { useMaxWidth: true },
       mindmap: { useMaxWidth: true },
       timeline: { useMaxWidth: true },
     });
@@ -108,18 +121,19 @@ interface Rgb {
   b: number;
 }
 
-function parseCssColor(value: string): Rgb | null {
+export function parseCssColor(value: string): Rgb | null {
   const text = value.trim().toLowerCase();
-  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/u.exec(text);
+  const hex = /^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/u.exec(text);
   if (hex) {
     const raw = hex[1] as string;
     const full =
-      raw.length === 3
+      raw.length === 3 || raw.length === 4
         ? raw
+            .slice(0, 3)
             .split('')
             .map((char) => char + char)
             .join('')
-        : raw;
+        : raw.slice(0, 6);
     return {
       r: Number.parseInt(full.slice(0, 2), 16),
       g: Number.parseInt(full.slice(2, 4), 16),
@@ -128,12 +142,17 @@ function parseCssColor(value: string): Rgb | null {
   }
   const rgb = /^rgba?\(([^)]+)\)$/u.exec(text);
   if (rgb) {
-    const parts = (rgb[1] as string)
-      .split(/[,/\s]+/u)
-      .filter(Boolean)
-      .map((part) => Number.parseFloat(part));
-    if (parts.length >= 3 && parts.slice(0, 3).every((part) => Number.isFinite(part))) {
-      return { r: parts[0] as number, g: parts[1] as number, b: parts[2] as number };
+    const rawParts = (rgb[1] as string).split(/[,/\s]+/u).filter(Boolean);
+    if (rawParts.length >= 3) {
+      const channels = rawParts.slice(0, 3).map((part) => {
+        const num = Number.parseFloat(part);
+        if (!Number.isFinite(num)) return NaN;
+        const scaled = part.endsWith('%') ? (num / 100) * 255 : num;
+        return Math.max(0, Math.min(255, scaled));
+      });
+      if (channels.every((part) => Number.isFinite(part))) {
+        return { r: channels[0] as number, g: channels[1] as number, b: channels[2] as number };
+      }
     }
   }
   return null;
@@ -142,7 +161,7 @@ function parseCssColor(value: string): Rgb | null {
 function relativeLuminance({ r, g, b }: Rgb): number {
   const channel = (value: number): number => {
     const scaled = value / 255;
-    return scaled <= 0.03928 ? scaled / 12.92 : ((scaled + 0.055) / 1.055) ** 2.4;
+    return scaled <= 0.04045 ? scaled / 12.92 : ((scaled + 0.055) / 1.055) ** 2.4;
   };
   return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
 }
@@ -201,7 +220,7 @@ function cleanupTempNodes(id: string): void {
   }
 }
 
-async function renderInto(element: HTMLElement): Promise<void> {
+async function renderInto(element: HTMLElement, attempt = 0): Promise<void> {
   if (!element.isConnected) return;
   const source = decodeBase64Utf8(element.getAttribute('data-dci-md-mermaid') ?? '');
   if (source.trim() === '') {
@@ -216,6 +235,11 @@ async function renderInto(element: HTMLElement): Promise<void> {
     const api = await ensureMermaid(theme);
     const result: MermaidRenderResult = await api.render(id, source);
     if (!element.isConnected) return;
+    if (detectHostTheme() !== theme && attempt < 2) {
+      element.setAttribute('data-dci-md-state', 'pending');
+      enqueue(() => renderInto(element, attempt + 1));
+      return;
+    }
     const svg = sanitizeSvg(result.svg ?? '');
     if (svg === '') throw new Error('mermaid: empty svg');
     element.innerHTML = svg;
@@ -237,7 +261,8 @@ async function renderInto(element: HTMLElement): Promise<void> {
 
 /* ---------- 全局单实例主题跟随（引用计数） ---------- */
 
-const activeRoots = new Set<HTMLElement>();
+const activeRoots = new Map<HTMLElement, number>();
+const themeSyncCallbacks = new Map<HTMLElement, Set<() => void>>();
 let themeObserver: MutationObserver | null = null;
 let themeMedia: MediaQueryList | null = null;
 let themeMediaHandler: (() => void) | null = null;
@@ -250,26 +275,56 @@ function scheduleThemeSync(): void {
   themeTimer = window.setTimeout(() => {
     themeTimer = 0;
     if (activeRoots.size === 0) return;
-    const nextTheme = detectHostTheme();
-    for (const root of activeRoots) {
-      if (!root.isConnected) continue;
-      for (const node of root.querySelectorAll<HTMLElement>('[data-dci-md-mermaid][data-dci-md-state="rendered"]')) {
-        if (node.getAttribute('data-dci-md-theme') === nextTheme) continue;
-        node.setAttribute('data-dci-md-state', 'pending');
-        enqueue(() => (activeRoots.has(root) ? renderInto(node) : Promise.resolve()));
+    for (const [root] of activeRoots) {
+      if (!root.isConnected) {
+        activeRoots.delete(root);
+        themeSyncCallbacks.delete(root);
+        continue;
       }
+      const callbacks = themeSyncCallbacks.get(root);
+      if (!callbacks) continue;
+      for (const cb of callbacks) cb();
     }
+    if (activeRoots.size === 0) stopThemeWatcher();
   }, 16);
 }
 
-function retainThemeWatcher(root: HTMLElement): () => void {
-  activeRoots.add(root);
-  if (activeRoots.size === 1 && typeof document !== 'undefined') {
+function stopThemeWatcher(): void {
+  if (themeTimer !== 0) {
+    window.clearTimeout(themeTimer);
+    themeTimer = 0;
+  }
+  themeObserver?.disconnect();
+  themeObserver = null;
+  if (themeMedia && themeMediaHandler) {
+    themeMedia.removeEventListener?.('change', themeMediaHandler);
+  }
+  themeMedia = null;
+  themeMediaHandler = null;
+}
+
+/** 插件卸载 / heavy 扩展注销时释放 Mermaid 全局观察器与根集合。 */
+export function disposeMermaid(): void {
+  activeRoots.clear();
+  themeSyncCallbacks.clear();
+  stopThemeWatcher();
+}
+
+function retainThemeWatcher(root: HTMLElement, onThemeSync: () => void): () => void {
+  const wasEmpty = activeRoots.size === 0;
+  activeRoots.set(root, (activeRoots.get(root) ?? 0) + 1);
+  let callbacks = themeSyncCallbacks.get(root);
+  if (!callbacks) {
+    callbacks = new Set();
+    themeSyncCallbacks.set(root, callbacks);
+  }
+  callbacks.add(onThemeSync);
+  if (wasEmpty && typeof document !== 'undefined') {
     if (typeof MutationObserver === 'function') {
       themeObserver = new MutationObserver(scheduleThemeSync);
       themeObserver.observe(document.documentElement, {
         attributes: true,
-        attributeFilter: ['class', 'data-theme', 'data-dsw-theme', 'data-color-scheme'],
+        attributeFilter: ['class', 'style', 'data-theme', 'data-dsw-theme', 'data-color-scheme'],
       });
     }
     try {
@@ -281,21 +336,19 @@ function retainThemeWatcher(root: HTMLElement): () => void {
       themeMediaHandler = null;
     }
   }
+  let released = false;
   return () => {
-    activeRoots.delete(root);
-    if (activeRoots.size === 0) {
-      if (themeTimer !== 0) {
-        window.clearTimeout(themeTimer);
-        themeTimer = 0;
-      }
-      themeObserver?.disconnect();
-      themeObserver = null;
-      if (themeMedia && themeMediaHandler) {
-        themeMedia.removeEventListener?.('change', themeMediaHandler);
-      }
-      themeMedia = null;
-      themeMediaHandler = null;
+    if (released) return;
+    released = true;
+    const rootCallbacks = themeSyncCallbacks.get(root);
+    if (rootCallbacks) {
+      rootCallbacks.delete(onThemeSync);
+      if (rootCallbacks.size === 0) themeSyncCallbacks.delete(root);
     }
+    const count = activeRoots.get(root) ?? 0;
+    if (count <= 1) activeRoots.delete(root);
+    else activeRoots.set(root, count - 1);
+    if (activeRoots.size === 0) stopThemeWatcher();
   };
 }
 
@@ -333,7 +386,16 @@ export function activateMermaid(root: HTMLElement): (() => void) | undefined {
     for (const node of nodes) renderNode(node);
   }
 
-  const releaseThemeWatcher = retainThemeWatcher(root);
+  const releaseThemeWatcher = retainThemeWatcher(root, () => {
+    if (disposed) return;
+    const nextTheme = detectHostTheme();
+    for (const node of root.querySelectorAll<HTMLElement>('[data-dci-md-mermaid][data-dci-md-state="rendered"]')) {
+      if (node.getAttribute('data-dci-md-theme') === nextTheme) continue;
+      node.setAttribute('data-dci-md-state', 'pending');
+      if (observer) observer.observe(node);
+      else renderNode(node);
+    }
+  });
   return () => {
     disposed = true;
     observer?.disconnect();

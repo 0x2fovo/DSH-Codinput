@@ -17,12 +17,17 @@ const DOMPurify = ((DOMPurifyModule as unknown as { default?: unknown }).default
   isSupported?: boolean;
 };
 
+const HTML_ENTITIES: Readonly<Record<string, string>> = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;',
+};
+
 /** HTML 文本转义（属性值与文本节点共用）。 */
 export function escapeHtml(text: string): string {
-  return text.replace(
-    /[&<>"']/g,
-    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] as string,
-  );
+  return text.replace(/[&<>"']/g, (c) => HTML_ENTITIES[c] as string);
 }
 
 /** Markdown 结构 + 本批扩展（callout / 脚注 / 任务清单 / wikilink / 折叠块）。 */
@@ -46,18 +51,25 @@ const BASE_ATTRS: readonly string[] = [
 ];
 
 /** 链接/图片 URI：页内锚点（脚注回跳）、http(s)、mailto；javascript:/data: 等全部拦截。 */
-const ALLOWED_URI = /^(?:https?:|mailto:|#)/i;
+const ALLOWED_URI = /^(?:https?:\/\/|mailto:|#)/i;
+const SAFE_HREF_RE = ALLOWED_URI;
+const HTTP_URL_RE = /^https?:\/\//i;
+
+export function isSafeHref(href: string): boolean {
+  return SAFE_HREF_RE.test(href.trim());
+}
+
+export function isHttpImageUrl(url: string): boolean {
+  return HTTP_URL_RE.test(url.trim());
+}
+
+const URI_ATTRS = new Set(['href', 'src']);
 
 /**
- * 非 URL 属性（值不做 URI 协议检查）：登记进 `ADD_URI_SAFE_ATTR`，只留 href/src 走协议白名单。
+ * 非 URL 属性（值不做 URI 协议检查）：从 `BASE_ATTRS` 派生（排除 `href`/`src`），
+ * 登记进 `ADD_URI_SAFE_ATTR`；扩展追加属性仅对 `data-*` 放行 URI 安全标记。
  */
-const NON_URI_ATTRS: readonly string[] = [
-  'alt', 'title', 'target', 'rel', 'type', 'checked', 'disabled', 'start',
-  'align', 'colspan', 'rowspan', 'class', 'id',
-  'width', 'height', 'loading', 'decoding', 'open',
-  'data-dci-wire', 'data-callout', 'data-family', 'data-icon',
-  'data-dci-wikilink', 'data-dci-fn', 'data-dci-footnotes',
-];
+const NON_URI_ATTRS: readonly string[] = BASE_ATTRS.filter((attr) => !URI_ATTRS.has(attr));
 
 export interface SanitizeExtras {
   /** registry 扩展追加放行的标签（如 KaTeX 的 span/自定义节点）。 */
@@ -71,10 +83,11 @@ function dedupe(values: readonly string[]): string[] {
 }
 
 function buildSanitizeOptions(extras?: SanitizeExtras): Record<string, unknown> {
+  const extraDataAttrs = (extras?.attrs ?? []).filter((attr) => attr.startsWith('data-'));
   return {
     ALLOWED_TAGS: dedupe([...BASE_TAGS, ...(extras?.tags ?? [])]),
     ALLOWED_ATTR: dedupe([...BASE_ATTRS, ...(extras?.attrs ?? [])]),
-    ADD_URI_SAFE_ATTR: dedupe([...NON_URI_ATTRS, ...(extras?.attrs ?? [])]),
+    ADD_URI_SAFE_ATTR: dedupe([...NON_URI_ATTRS, ...extraDataAttrs]),
     ALLOWED_URI_REGEXP: ALLOWED_URI,
     ALLOW_DATA_ATTR: false,
     FORBID_ATTR: ['style'],
@@ -114,7 +127,7 @@ export function sanitizeMarkdown(html: string, extras?: SanitizeExtras): string 
 const SVG_SANITIZE_OPTIONS: Record<string, unknown> = {
   USE_PROFILES: { svg: true, svgFilters: true },
   FORBID_TAGS: ['script', 'foreignObject'],
-  FORBID_ATTR: ['onload', 'onerror', 'onclick', 'onmouseover', 'onfocus', 'onbegin'],
+  ALLOWED_URI_REGEXP: ALLOWED_URI,
 };
 
 export function sanitizeSvg(svg: string): string {

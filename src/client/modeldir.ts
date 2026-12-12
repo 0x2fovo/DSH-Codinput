@@ -6,7 +6,7 @@
  * 注入方式见 `services.ts`（需连带声明其 static inject 链）。
  */
 
-import type { HostObservable, ModelCatalog, ModelDirectoriesFace, ModelSelection, UseProjection } from './host-types';
+import type { HostObservable, ModelCatalog, ModelSelection } from './host-types';
 import { stash } from './services';
 import { diagDebug } from './diag';
 
@@ -30,14 +30,12 @@ export interface SessionDirectory {
 
 /** 取 per-session 目录（官方 directoryFor）；服务或会话缺席返回 null。 */
 export function getSessionDirectory(sessionId: string | undefined): SessionDirectory | null {
-  const dir = stash.modelDirectories as (ModelDirectoriesFace & { directoryFor?(id: string): SessionDirectory }) | undefined;
+  const dir = stash.modelDirectories;
   if (!dir || typeof dir.directoryFor !== 'function' || !sessionId) return null;
   try {
-    return dir.directoryFor(sessionId);
+    return dir.directoryFor<DirectorySnapshot>(sessionId) ?? null;
   } catch (error) {
     diagDebug('directoryFor failed', error);
     return null;
   }
 }
-
-export type { ModelCatalog, ModelSelection, UseProjection };

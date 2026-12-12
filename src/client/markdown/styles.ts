@@ -136,6 +136,13 @@ export const markdownStyles = `
 .dci-md .dci-md-callout-body > :last-child { margin-bottom: 0; }
 .dci-md details.dci-md-callout > summary { list-style: none; cursor: pointer; }
 .dci-md details.dci-md-callout > summary::-webkit-details-marker { display: none; }
+.dci-md .dci-md-callout-chevron { flex: none; width: 14px; height: 14px; margin-left: auto; opacity: 0.72;
+  background-color: currentColor; transition: transform 0.14s ease, opacity 0.14s ease;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m9 18 6-6-6-6'/%3E%3C/svg%3E") center / 14px 14px no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m9 18 6-6-6-6'/%3E%3C/svg%3E") center / 14px 14px no-repeat; }
+.dci-md details.dci-md-callout > summary:hover .dci-md-callout-chevron { opacity: 1; }
+.dci-md details.dci-md-callout[open] > summary .dci-md-callout-chevron { transform: rotate(90deg); }
+@media (prefers-reduced-motion: reduce) { .dci-md .dci-md-callout-chevron { transition: none; } }
 /* callout 图标：mask + 内联 SVG（描边形状，颜色由 background-color/currentColor 给）。 */
 .dci-md .dci-md-callout-icon { --dci-md-icon: none; flex: none; width: 16px; height: 16px; background-color: currentColor;
   -webkit-mask-image: var(--dci-md-icon); mask-image: var(--dci-md-icon);
@@ -164,6 +171,8 @@ export const markdownStyles = `
   font-size: 0.9em; color: var(--dsw-alias-label-secondary, inherit); }
 .dci-md .dci-md-fnlist { margin: 0; padding: 0; list-style: none; }
 .dci-md .dci-md-fnitem { position: relative; margin: 6px 0; }
+.dci-md .dci-md-fnnum { margin-right: 6px; font-weight: 600; font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-secondary, currentColor); user-select: none; }
 .dci-md .dci-md-fnitem > :is(p, div) { display: inline; margin: 0; }
 .dci-md .dci-md-fnback { margin-left: 4px; color: var(--dsw-alias-state-business-primary, #4c8dff);
   font-size: 0.9em; text-decoration: none; }

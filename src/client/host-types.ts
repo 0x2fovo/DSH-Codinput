@@ -15,7 +15,7 @@ export interface HostObservable<T> {
 
 export interface ClientContext {
   /** 属性读取要求 fiber inject 声明；只通过 ctx.inject(...) 的 scope 消费。 */
-  inject(services: readonly string[], fn: (scope: any) => void): void;
+  inject(services: readonly string[], fn: (scope: Record<string, unknown>) => void): void;
   effect(fn: () => (() => void) | void, label?: string): void;
   plugin(impl: unknown, config?: unknown): void;
   get(name: string): unknown;
@@ -202,9 +202,18 @@ export interface ComposerAttachment {
   previewUrl?: string;
 }
 
+export interface SessionInputShell extends SessionInput {
+  bindFilePicker?(picker: { available(): boolean; open(): void }): () => void;
+}
+
 /** ctx.conversation（IConversation）公开面里我们消费的切面。 */
 export interface ConversationFace {
-  readonly input: { for(actx: unknown): SessionInput; shell(id: string): SessionInput & Record<string, unknown>; keyboard(id: string): ComposerKeyboard; inputTriggers(id: string): InputTriggerController | undefined };
+  readonly input: {
+    for(actx: unknown): SessionInput;
+    shell(id: string): SessionInputShell;
+    keyboard(id: string): ComposerKeyboard;
+    inputTriggers(id: string): InputTriggerController | undefined;
+  };
   createDrafts(sessionId: string, files: readonly File[]): readonly ComposerAttachment[];
   releaseDraftAttachment(id: DraftAttachmentId): void;
   releaseDraftAttachments(attachments: readonly ComposerAttachment[]): void;
@@ -227,65 +236,24 @@ export interface SessionsFace {
 
 // ---------- 右侧栏控制器（ctx.sidebarRight / ISidebarRight） ----------
 
-/** 一个已打开标签的记录（dockkit TabRecord 我们消费的切面）。 */
-export interface TabRecordLike {
-  readonly id: string;
-  readonly kind: string;
-}
-
-/**
- * 右侧栏公开控制器。侧栏收起后要「唤回侧栏里的 Codinput」（展开 + 激活
- * 该标签）只能经它——`openTabIn` 一次完成展开与聚焦（store 的
- * openContent 内建 planSetExpanded(state, true)）；`toggleExpanded` 作为
- * 退路（openTabIn 缺失时）。全部按鸭子类型调用。
- */
+/** 右侧栏公开控制器（展开/打开标签，duck-typed）。 */
 export interface SidebarRightFace {
   isExpanded?(): boolean;
   toggleExpanded?(): void;
   openTab?(kind: string): void;
   openTabIn?(sessionId: string, kind: string): void;
-  tabsIn?(sessionId: string): readonly TabRecordLike[];
   focus?(tabId: string): void;
 }
 
-// ---------- commandUi popupSelect ----------
-
-export interface SelectOption {
-  readonly value?: unknown;
-  readonly label: string;
-  readonly detail?: string;
-  readonly [k: string]: unknown;
+export interface SidebarRightTabsFace {
+  register(def: Record<string, unknown>): () => void;
 }
 
-export interface PopupState {
-  readonly open: boolean;
-  readonly command: string | null;
-  readonly status: 'pending' | 'ready' | 'failed';
-  readonly options: readonly SelectOption[];
-  readonly search: string;
-  readonly active: number;
-  readonly submitting: boolean;
-  readonly confirming: SelectOption | null;
-  readonly acknowledged: boolean;
-  readonly error: string | null;
-}
-
-export interface PopupSelectController {
-  readonly state: HostObservable<PopupState>;
-  retry(): void;
-  setSearch(search: string): void;
-  move(dir: 1 | -1): void;
-  highlight(index: number): void;
-  select(index: number): Promise<void>;
-  acknowledge(acknowledged: boolean): void;
-  cancelConfirmation(): void;
-  confirm(): Promise<void>;
-  dismiss(opts?: { readonly focusComposer?: boolean }): void;
-}
+// ---------- commandUi ----------
 
 export interface CommandUiFace {
-  popupFor(actx: unknown): PopupSelectController;
-  bindComposerFocus(id: string, focus: () => void): () => void;
+  register(contribution: Record<string, unknown>): () => void;
+  candidates?(session: unknown, req: { readonly query: string }): Promise<unknown[]>;
 }
 
 // ---------- model directory（web 外壳层服务，形状经防御归一化） ----------
@@ -311,24 +279,28 @@ export interface ModelSelection { readonly provider: string; readonly model: str
 export interface ModelDirectoriesFace {
   getSnapshot?(): unknown;
   subscribe?(fn: () => void): () => void;
-  [key: string]: unknown;
+  directoryFor?<TSnapshot = unknown>(id: string): {
+    readonly store: HostObservable<TSnapshot>;
+    load(): Promise<unknown>;
+    select(selection: ModelSelection): Promise<void>;
+  } | undefined;
 }
 
 // ---------- standard kit / settings / sidebar ----------
 
-export type SelectorHook<T> = <S>(sel: (s: T) => S) => S;
-
-/** 草稿镜像宿主内建投影：{ lastUsed, next }，next 为下一次请求将用的选择。 */
-export interface ModelSelectionProjection {
-  readonly lastUsed: ModelSelection | null;
-  readonly next: ModelSelection | null;
+export interface HostSessionSnapshot {
+  readonly running?: boolean;
+  readonly subagent?: { readonly address?: { readonly mode?: unknown } } | null;
+  readonly openState?: string;
+  readonly pendingSubmissions?: readonly unknown[];
+  readonly removed?: boolean;
 }
 
 export interface UseProjection {
   /** 只读投影原值（宿主 0.2.x：useProjection(key)）。 */
   <T = unknown>(key: string): T | undefined;
   /** 带选择器的投影读取（rc.3 官方 InputBar 用法：useProjection('inbox', sel)）。 */
-  <T>(key: string, selector: (value: any) => T): T | undefined;
+  <T>(key: string, selector: (value: unknown) => T): T | undefined;
 }
 
 /**
@@ -362,17 +334,17 @@ export interface ComposerFileIntakeTarget {
 
 /** session-maybe 槽位标准 props（我们消费的切面）。 */
 export interface SessionMaybeStandard {
-  useSession: <S>(sel: (s: any) => S) => S | undefined;
+  useSession: <S>(sel: (s: HostSessionSnapshot | undefined) => S) => S | undefined;
   sessionId: string | undefined;
   useInput: <S>(sel: (s: InputState) => S) => S | undefined;
   inputActions: InputActions | undefined;
-  useConversation?: <S>(sel: (s: any) => S) => S | undefined;
+  useConversation?: <S>(sel: (s: unknown) => S) => S | undefined;
   useProjection: UseProjection;
 }
 
 /** session 槽位标准 props（侧栏 body）。 */
 export interface SessionStandard {
-  useSession: <S>(sel: (s: any) => S) => S;
+  useSession: <S>(sel: (s: HostSessionSnapshot | undefined) => S) => S;
   sessionId: string;
   useInput: <S>(sel: (s: InputState) => S) => S;
   inputActions: InputActions;

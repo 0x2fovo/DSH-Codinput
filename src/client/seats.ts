@@ -64,12 +64,7 @@ export const UNMIRRORED_SEATS: readonly string[] = [];
  * 宿主升级后按新版 catalog 复核；若官方改了 id/组件名，这里的失配会表现为
  * 「干净宿主又开始告警」——可见回归，而不是静默漏报。
  */
-const SHIPPED_OCCUPANTS: Record<string, { ids: readonly string[]; components: readonly string[] }> = {
-  'conversation.input.attachments': {
-    ids: [],
-    components: ['ComposerAttachments'],
-  },
-};
+const SHIPPED_OCCUPANTS: Record<string, { ids: readonly string[]; components: readonly string[] }> = {};
 
 interface AuditState {
   /** 接管是否生效：未接管时官方输入框原样渲染，这些座位没有损失，不必告警。 */
@@ -109,16 +104,14 @@ function occupantName(entry: unknown): string {
  * 该条目是否属于宿主自带的、接管前由官方 InputBar 渲染的占用者：
  * 官方 UI 已由 Codinput 自绘替代 / 接管设计已知代价，不算「静默失效」。
  */
-function isShippedOccupant(key: string, entry: unknown, index: number): boolean {
+function isShippedOccupant(key: string, entry: unknown): boolean {
   const shipped = SHIPPED_OCCUPANTS[key];
   if (shipped === undefined) return false;
   const id = optionIdOf(entry);
   if (id !== undefined && shipped.ids.includes(id)) return true;
   const component = componentNameOf(entry);
   if (component !== undefined && shipped.components.includes(component)) return true;
-  // single 座兜底：宿主在启动期注册自带条目，第三方只能后来追加/遮蔽，
-  // 因此首位按官方处理（组件名被宿主压缩时仍保住「不刷屏」）。
-  return key === 'conversation.input.attachments' && index === 0;
+  return false;
 }
 
 function inspect(key: string): void {
@@ -132,7 +125,7 @@ function inspect(key: string): void {
     return;
   }
   if (!Array.isArray(entries) || entries.length === 0) return;
-  const thirdParty = entries.filter((entry, index) => !isShippedOccupant(key, entry, index));
+  const thirdParty = entries.filter((entry) => !isShippedOccupant(key, entry));
   if (thirdParty.length === 0) return;
   const names = [...new Set(thirdParty.map(occupantName))];
   const signature = `${key}|${names.join(',')}`;

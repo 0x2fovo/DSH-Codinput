@@ -5,8 +5,10 @@
  * 留在 CodinputBar 原位，不随形态迁移。
  */
 
+import type * as React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { EditorView } from '@codemirror/view';
+import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives';
 import type {
   ComposerFileIntakeTarget,
   ComposerKeyboard,
@@ -17,24 +19,24 @@ import type {
   UseProjection,
 } from '../host-types';
 import { stash, useService } from '../services';
-import { BODY_HEIGHT_MIN, loadPrefs, savePrefs, usePref, type CodinputPrefs } from '../prefs';
-import { resolveSubmitMode, useBusyEnterBehavior } from '../submission';
-import { addFilesToDraft, bindSessionFilePicker, dragHasFiles } from '../attachments';
-import { diagError, diagSession, diagWindow } from '../diag';
+import { loadPrefs } from '../prefs';
+import { bindSessionFilePicker } from '../attachments';
+import { clearSessionDiag, diagError, diagSession, diagWindow } from '../diag';
 import { IconEdit, IconEye } from '../icons';
 import { t, useT } from '../i18n';
-import {
-  activateMarkdown,
-  handleMarkdownClick,
-  renderMarkdown,
-  type MarkdownImageTarget,
-} from '../markdown';
-import { EditorPane, type DraftMeta, type EditorControl } from './EditorPane';
+import { renderMarkdown } from '../markdown';
+import { EditorPane, type EditorControl } from './EditorPane';
+import { type FloatDragContext } from './FloatingShell';
 import { InputSlotSeat } from './InputSlotSeat';
 import { AttachmentsSeat, useOfficialAttachmentsActive } from './AttachmentsSeat';
-import { ImageLightbox, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives';
 import { Toolbar } from './Toolbar';
 import { useAdaptiveOverlayHost } from './overlay-host';
+import { PreviewPane } from './PreviewPane';
+import { useBodyResize } from './useBodyResize';
+import { useCardFileIntake } from './useCardFileIntake';
+import { useDraftMirror } from './useDraftMirror';
+import { useSplitScrollSync } from './useSplitScrollSync';
+import { useSubmitController } from './useSubmitController';
 
 /**
  * 官方 overlay 座位（`conversation.input.overlay`，list/session）：宿主官方
@@ -43,8 +45,6 @@ import { useAdaptiveOverlayHost } from './overlay-host';
  * FeedbackDialog 都注册在这里。原样渲染进 `.dci-overlay-anchor`（与官方同构）。
  */
 const OVERLAY_SLOT = 'conversation.input.overlay';
-
-const selectMarkdownMono = (p: CodinputPrefs): boolean => p.markdownMono;
 
 export interface CodinputSurfaceProps {
   sessionId: string | undefined;
@@ -76,7 +76,7 @@ export interface CodinputSurfaceProps {
   /** 悬浮形态（卡片在 FloatingShell 内 portal 渲染；拖动由 FloatingShell 管理）。 */
   float?: boolean;
   /** 顶部行拖动区的 pointerdown（悬浮进出会话，FloatingShell 提供）。 */
-  onDragZonePointerDown?: (event: React.PointerEvent<HTMLDivElement>) => void;
+  onDragZonePointerDown?: (event: React.PointerEvent<HTMLDivElement>, context?: FloatDragContext) => void;
 }
 
 export function CodinputSurface(props: CodinputSurfaceProps): JSX.Element {
@@ -103,159 +103,45 @@ export function CodinputSurface(props: CodinputSurfaceProps): JSX.Element {
   // 官方附件条目是否可镜像（决定卡片层粘贴/拖放处理器是否让位给官方链路）。
   const officialAttachments = useOfficialAttachmentsActive(sessionId);
 
-  const [editOn, setEditOn] = useState<boolean>(() => loadPrefs().defaultEdit);
+  const [editOn, setEditOn] = useState<boolean>(() => {
+    const prefs = loadPrefs();
+    return prefs.defaultEdit || !prefs.defaultPreview;
+  });
   const [previewOn, setPreviewOn] = useState<boolean>(() => loadPrefs().defaultPreview);
-  const [bodyHeight, setBodyHeight] = useState<number | null>(() => loadPrefs().composerBodyHeight);
-  /** Markdown 正文等宽连字（设置 → Markdown 等宽连字）：即时跟随 prefs 变化。 */
-  const markdownMono = usePref(selectMarkdownMono);
 
-  // ---- 本地草稿镜像（0.5.0 性能修正 + 0.6.1 零序列化元状态） ----
-  const initialDraft = state?.draft ?? '';
-  const initialEmpty = initialDraft.trim() === '';
-  const initialPlain = !initialEmpty && !initialDraft.trimStart().startsWith('/');
-  const [draftText, setDraftText] = useState<string>(initialEmpty ? '' : initialPlain ? 'x' : '/');
-  const draftRef = useRef<string>(initialDraft);
-  const [previewDraft, setPreviewDraft] = useState<string>(initialDraft);
-  const draftEmptyRef = useRef<boolean>(initialEmpty);
-  const plainDraftRef = useRef<boolean>(initialPlain);
   /** 宿主语义动作前同步草稿的控制面（EditorPane 挂载时填充）。 */
   const editorCtlRef = useRef<EditorControl | null>(null);
   const previewOnRef = useRef<boolean>(previewOn);
   previewOnRef.current = previewOn;
-  /** 预览内容更新去抖：连按期间不跟帧、不序列化（停手 140ms 才读一次最新全文）。 */
-  const previewTimerRef = useRef(0);
-  const schedulePreview = useCallback((): void => {
-    if (previewTimerRef.current !== 0) window.clearTimeout(previewTimerRef.current);
-    previewTimerRef.current = window.setTimeout(() => {
-      previewTimerRef.current = 0;
-      const latest = editorCtlRef.current?.getDraft() ?? draftRef.current;
-      draftRef.current = latest;
-      setPreviewDraft(latest);
-    }, 140);
-  }, []);
-  useEffect(
-    () => () => {
-      if (previewTimerRef.current !== 0) {
-        window.clearTimeout(previewTimerRef.current);
-        previewTimerRef.current = 0;
-      }
-    },
-    [],
-  );
-  const onDraftMeta = useCallback(
-    (meta: DraftMeta): void => {
-      if (meta.empty !== draftEmptyRef.current || meta.plain !== plainDraftRef.current) {
-        draftEmptyRef.current = meta.empty;
-        plainDraftRef.current = meta.plain;
-        setDraftText(meta.empty ? '' : meta.plain ? 'x' : '/');
-      }
-      // 预览开启且文档变化时按「停手 140ms」刷新内容：连按期间零整篇序列化与重渲染。
-      if (meta.dirty && previewOnRef.current) schedulePreview();
-    },
-    [schedulePreview],
-  );
-  const onDraftText = useCallback(
-    (text: string): void => {
-      draftRef.current = text;
-      const nextEmpty = text.trim() === '';
-      const nextPlain = !nextEmpty && !text.trimStart().startsWith('/');
-      if (nextEmpty !== draftEmptyRef.current || nextPlain !== plainDraftRef.current) {
-        draftEmptyRef.current = nextEmpty;
-        plainDraftRef.current = nextPlain;
-        setDraftText(nextEmpty ? '' : nextPlain ? 'x' : '/');
-      }
-      if (previewOnRef.current) schedulePreview();
-    },
-    [schedulePreview],
-  );
-  // 仅预览形态（editOn === false）下 EditorPane 未挂载，切会话或外部草稿变化
-  // 需直接从宿主 state.draft 同步本地镜像与预览内容，否则预览会停在上一会话的草稿。
+
   const hostDraft = state?.draft ?? '';
-  useEffect(() => {
-    if (editOn) return;
-    draftRef.current = hostDraft;
-    draftEmptyRef.current = hostDraft.trim() === '';
-    plainDraftRef.current = !draftEmptyRef.current && !hostDraft.trimStart().startsWith('/');
-    setDraftText(draftEmptyRef.current ? '' : plainDraftRef.current ? 'x' : '/');
-    setPreviewDraft(hostDraft);
-  }, [editOn, hostDraft, sessionId]);
+  const { draftKind, previewDraft, onDraftMeta, onDraftText, getLiveDraft } = useDraftMirror({
+    initialDraft: hostDraft,
+    hostDraft,
+    editOn,
+    previewOn,
+    sessionId,
+    readEditorDraft: () => editorCtlRef.current?.getDraft(),
+  });
 
   /** 遮罩层（官方菜单/弹层）里按下指针：宿主 pick/claim 会立即读写草稿，先同步。 */
   const onOverlayPointerDown = useCallback((): void => {
     editorCtlRef.current?.flushAndTrack();
   }, []);
-  /** 同步取当前草稿（稳定引用，避免 Toolbar 每次渲染重建 permissionFallback）。 */
-  const getLiveDraft = useCallback((): string => editorCtlRef.current?.getDraft() ?? draftRef.current, []);
 
-  /** 拖文件悬停卡片时的落区提示（松手即入草稿附件）。 */
-  const [dropActive, setDropActive] = useState(false);
   const cardRef = useRef<HTMLDivElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
+  const allowFloat = occurrence !== 'embedded';
+  const isFloat = float === true && allowFloat;
   /** 官方 overlay 座位锚点（float/side 形态下由 overlay-host 改为固定自适应宿主）。 */
   const overlayHostRef = useRef<HTMLDivElement | null>(null);
-  const overlayAdaptive = side === true || float === true;
+  const overlayAdaptive = side === true || isFloat;
   useAdaptiveOverlayHost(overlayHostRef, cardRef, overlayAdaptive);
   const viewRef = useRef<EditorView | null>(null);
   const caretRef = useRef<number | null>(null);
   const previewRef = useRef<HTMLDivElement | null>(null);
-  /** 预览 Markdown 根（图片点灯箱 / 扩展渲染 扩展激活的挂点）。 */
-  const previewBodyRef = useRef<HTMLDivElement | null>(null);
-  /** Markdown 内 http(s) 图片点击后的大图灯箱。 */
-  const [lightbox, setLightbox] = useState<MarkdownImageTarget | null>(null);
-  const onPreviewClick = (event: React.MouseEvent<HTMLDivElement>): void => {
-    handleMarkdownClick(event, { onImage: setLightbox });
-  };
 
-  // 高度调节：仅顶边把手，1:1 跟手，松手持久化；卸载时回收任何进行中的拖拽监听。
-  const cleanupDragRef = useRef<(() => void) | null>(null);
-  useEffect(
-    () => () => {
-      cleanupDragRef.current?.();
-      cleanupDragRef.current = null;
-    },
-    [],
-  );
-  const startDrag = (event: React.PointerEvent<HTMLDivElement>): void => {
-    event.preventDefault();
-    cleanupDragRef.current?.();
-    const handle = event.currentTarget;
-    const startY = event.clientY;
-    const baseH =
-      bodyHeight ?? Math.max(BODY_HEIGHT_MIN, cardRef.current?.querySelector('.dci-body')?.getBoundingClientRect().height ?? 0);
-    handle.dataset.dragging = 'true';
-    let nextH = bodyHeight;
-    let moved = false;
-    const onMove = (e: PointerEvent): void => {
-      moved = true;
-      nextH = Math.round(Math.min(window.innerHeight - 260, Math.max(BODY_HEIGHT_MIN, baseH - (e.clientY - startY))));
-      setBodyHeight(nextH);
-    };
-    const detach = (): void => {
-      handle.dataset.dragging = 'false';
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
-      if (cleanupDragRef.current === detach) cleanupDragRef.current = null;
-    };
-    const onUp = (): void => {
-      detach();
-      if (moved) savePrefs({ composerBodyHeight: nextH });
-    };
-    cleanupDragRef.current = detach;
-    try {
-      handle.setPointerCapture(event.pointerId);
-    } catch {
-      /* 合成事件无活动指针：window 监听兜底 */
-    }
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
-  };
-  const resetBodyHeight = (): void => {
-    if (side || float || bodyHeight === null) return;
-    setBodyHeight(null);
-    savePrefs({ composerBodyHeight: null });
-  };
+  const { bodyHeight, startDrag, resetBodyHeight } = useBodyResize({ bodyRef, side, isFloat });
 
   // 服务响应式读取：conversation 异步就绪时立即触发重算；会话面瞬时未绑定时再短轮询兜底。
   const conversation = useService('conversation');
@@ -307,176 +193,83 @@ export function CodinputSurface(props: CodinputSurfaceProps): JSX.Element {
   useEffect(() => {
     diagSession(sessionId ?? null);
     const w = diagWindow();
+    const shellMarker = sessionId ? { surface: true, side: side === true } : undefined;
     if (sessionId) {
       if (triggers) w.__dshCodinputTriggers[sessionId] = triggers;
       if (keyboard) w.__dshCodinputKeyboard[sessionId] = keyboard;
-      w.__dshCodinputShell[sessionId] = { surface: true, side: side === true };
+      w.__dshCodinputShell[sessionId] = shellMarker;
     }
     return () => {
-      diagSession(null);
+      clearSessionDiag(sessionId, triggers, keyboard, shellMarker);
     };
   }, [sessionId, triggers, keyboard, side]);
 
-  const caretMoved = (caret: number): void => {
+  const caretMoved = useCallback((caret: number): void => {
     caretRef.current = caret;
-  };
+  }, []);
 
-  // 官方 stop 同链路：sessions.scope(sid).get('conversation').cancel()。
-  const stopSession = (): void => {
-    if (!sessionId) return;
-    try {
-      const scope = stash.sessions?.scope(sessionId) as
-        | { get?: (name: string) => { cancel?: () => Promise<unknown> } }
-        | undefined;
-      const conv = scope?.get?.('conversation');
-      void conv?.cancel?.()?.catch?.(() => {});
-    } catch {
-      /* 会话作用域缺席：静默（下一拍 running 投影自会收敛） */
-    }
-  };
-  const onStop = stopSession;
-
-  const busyEnter = useBusyEnterBehavior();
-  const canSteer = steeringAvailable !== false;
-  const primarySubmitMode = resolveSubmitMode(busyEnter, running === true, canSteer);
-
-  const sendGesture = (source: 'enter' | 'click' = 'enter'): void => {
-    if (!actions) return;
-    // 发送读的是宿主输入机里的草稿：本地输入期间草稿还没上报，先同步最后一版。
+  const flushEditorDraft = useCallback((): void => {
     editorCtlRef.current?.flush();
-    const st = state;
-    // 判空用编辑器同步读取（防止最后一笔输入与发送同帧时误走 Steer）。
-    const liveDraft = editorCtlRef.current?.getDraft() ?? draftRef.current;
-    const draftEmpty = liveDraft.trim() === '';
-    const noAttachments = !st || st.attachmentIds.length === 0;
-    if (draftEmpty && noAttachments) {
-      keyboard?.steerQueue(); // 空草稿：发送手势转队列全量 Steer
-      return;
-    }
-    if (typeof keyboard?.submit === 'function') {
-      keyboard.submit(primarySubmitMode, source);
-      return;
-    }
-    actions.submit();
-  };
+  }, []);
 
-  const inert = disabled === true || blocked === true;
-  const draftEmpty = draftText.trim() === '';
-  const noAttachments = (state?.attachmentIds.length ?? 0) === 0;
-  const empty = draftEmpty && noAttachments;
-  const phase = state?.phase;
-  const sending = phase === 'sending';
-  const machineBusy = phase === 'adjudicating' || phase === 'submitting' || sending;
-  const primaryStops = running === true && !sending && (empty || blocked === true);
-  const cs = continueState;
-  const primaryRetries =
-    cs !== undefined &&
-    running !== true &&
-    !cs.subagentActive &&
-    empty &&
-    cs.retryableFailure !== undefined &&
-    !cs.pendingHumanInput &&
-    cs.historyOpen &&
-    !cs.submissionPending &&
-    !cs.removed &&
-    !inert &&
-    actions !== undefined &&
-    (state?.queue.length ?? 0) === 0 &&
-    state?.phase === 'plain' &&
-    cs.retry !== undefined;
-  const onRetry = (): void => {
-    if (cs?.retry !== undefined && cs.retryableFailure !== undefined) cs.retry(cs.retryableFailure);
-  };
-  const sendDisabled = primaryStops
-    ? false
-    : (!primaryRetries && empty) || inert || machineBusy || actions === undefined;
-
-  // rc.3 文档级粘贴路由：没有聚焦可编辑控件时，宿主把粘贴的文件选举给本 composer。
-  const notify = useMemo(() => notifyFor(sessionId), [sessionId]);
-  const intakeRef = useRef<{ accepts: () => boolean; add: (files: readonly File[], directories?: ReadonlySet<File>) => void }>({
-    accepts: () => false,
-    add: () => {},
+  const {
+    inert,
+    sending,
+    machineBusy,
+    canSteer,
+    primarySubmitMode,
+    primaryStops,
+    primaryRetries,
+    sendDisabled,
+    onEnterSend,
+    onClickSend,
+    onStop,
+    onRetry,
+  } = useSubmitController({
+    sessionId,
+    state,
+    actions,
+    keyboard,
+    disabled,
+    blocked,
+    running,
+    steeringAvailable,
+    continueState,
+    draftKind,
+    flushDraft: flushEditorDraft,
+    getLiveDraft,
   });
-  intakeRef.current = {
-    accepts: () => !inert && !machineBusy && actions !== undefined && sessionId !== undefined,
-    add: (files) => {
-      addFilesToDraft(sessionId, actions, files, notify);
-    },
-  };
-  useEffect(() => {
-    if (registerFileIntake === undefined || cardRef.current === null || sessionId === undefined) return undefined;
-    return registerFileIntake({
-      card: cardRef.current,
-      occurrence: occurrence ?? 'main',
-      accepts: () => intakeRef.current.accepts(),
-      add: (files, directories) => intakeRef.current.add(files, directories),
-    });
-  }, [registerFileIntake, occurrence, sessionId]);
 
-  // ---- 预览渲染：只在预览开启时计算；正文更新走「停手 140ms」去抖 ----
-  useEffect(() => {
-    if (!previewOn) return;
-    const latest = editorCtlRef.current?.getDraft() ?? draftRef.current;
-    draftRef.current = latest;
-    setPreviewDraft(latest);
-  }, [previewOn, sessionId]);
+  const notify = useMemo(() => notifyFor(sessionId), [sessionId]);
+  const bindFileIntake = useMemo(
+    () => (registerFileIntake ? (target: ComposerFileIntakeTarget) => registerFileIntake(target) : undefined),
+    [registerFileIntake],
+  );
+  const { dropActive, onPasteCapture, onDragOverCapture, onDragLeave, onDropCapture } = useCardFileIntake({
+    cardRef,
+    sessionId,
+    actions,
+    occurrence,
+    officialAttachments,
+    inert,
+    machineBusy,
+    notify,
+    bindFileIntake,
+  });
+
   const html = useMemo(
     () => (previewOn ? renderMarkdown(previewDraft, { surface: 'preview' }) : ''),
     [previewDraft, previewOn],
   );
-  useEffect(() => {
-    if (!previewOn) return undefined;
-    return activateMarkdown(previewBodyRef.current, 'preview');
-  }, [html, previewOn]);
-
-  // ---- 分屏同步滚动 ----
-  const splitSyncTimerRef = useRef(0);
-  const syncPair = (src: HTMLElement, dst: HTMLElement): void => {
-    const srcMax = src.scrollHeight - src.clientHeight;
-    if (srcMax <= 0) return;
-    const top = (src.scrollTop / srcMax) * (dst.scrollHeight - dst.clientHeight);
-    if (Math.abs(dst.scrollTop - top) > 1) dst.scrollTop = top;
-  };
-  useEffect(
-    () => () => {
-      if (splitSyncTimerRef.current !== 0) {
-        window.clearTimeout(splitSyncTimerRef.current);
-        splitSyncTimerRef.current = 0;
-      }
-    },
-    [],
-  );
-  const onEditorScroll = useCallback((): void => {
-    if (!previewOnRef.current) return;
-    if (splitSyncTimerRef.current !== 0) window.clearTimeout(splitSyncTimerRef.current);
-    splitSyncTimerRef.current = window.setTimeout(() => {
-      splitSyncTimerRef.current = 0;
-      const a = viewRef.current?.scrollDOM;
-      const b = previewRef.current;
-      if (a && b) syncPair(a, b);
-    }, 140);
-  }, []);
-  const syncSplitScroll = (event: React.SyntheticEvent<HTMLDivElement>): void => {
-    if (!editOn || !previewOn) return;
-    const src = event.target as HTMLElement;
-    const editorScroll = viewRef.current?.scrollDOM;
-    const previewScroll = previewRef.current;
-    if (!editorScroll || !previewScroll) return;
-    if (src === previewScroll) {
-      syncPair(previewScroll, editorScroll);
-      return;
-    }
-    if (src === editorScroll) onEditorScroll();
-  };
-  useEffect(() => {
-    if (!editOn || !previewOn) return;
-    const editorScroll = viewRef.current?.scrollDOM;
-    const previewScroll = previewRef.current;
-    if (!editorScroll || !previewScroll) return;
-    const editorMax = editorScroll.scrollHeight - editorScroll.clientHeight;
-    if (editorMax <= 0) return;
-    previewScroll.scrollTop = (editorScroll.scrollTop / editorMax) * (previewScroll.scrollHeight - previewScroll.clientHeight);
-  }, [editOn, previewOn, html, sessionId]);
+  const { onEditorScroll, syncSplitScroll } = useSplitScrollSync({
+    editOn,
+    previewOn,
+    previewOnRef,
+    viewRef,
+    previewRef,
+    html,
+    sessionId,
+  });
 
   const toggleEdit = (): void => {
     if (!editOn && previewOn) setEditOn(true);
@@ -489,47 +282,26 @@ export function CodinputSurface(props: CodinputSurfaceProps): JSX.Element {
 
   const placeholderText = placeholder ?? t('editor.placeholder');
 
-  // ---- 附件入口 #2 / #3：粘贴与拖入 ----
-  const onPasteCapture = (event: React.ClipboardEvent<HTMLDivElement>): void => {
-    const files = event.clipboardData?.files;
-    if (!files || files.length === 0) return;
-    if (officialAttachments) {
-      const path = event.nativeEvent.composedPath?.() ?? [];
-      const inEditor = path.some((node) => node instanceof Element && node.classList.contains('cm-content'));
-      const target = event.target as Element | null;
-      if (!inEditor && target?.closest('.cm-content, .dci-cm-host') == null) return;
-    }
-    event.preventDefault();
-    event.stopPropagation();
-    addFilesToDraft(sessionId, actions, files, notify);
-  };
-  const onDragOverCapture = (event: React.DragEvent<HTMLDivElement>): void => {
-    if (officialAttachments) return;
-    if (!dragHasFiles(event.dataTransfer)) return;
-    event.preventDefault();
-    event.dataTransfer.dropEffect = 'copy';
-    if (!dropActive) setDropActive(true);
-  };
-  const onDragLeave = (event: React.DragEvent<HTMLDivElement>): void => {
-    if (officialAttachments) return;
-    if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
-    setDropActive(false);
-  };
-  const onDropCapture = (event: React.DragEvent<HTMLDivElement>): void => {
-    if (officialAttachments) return;
-    setDropActive(false);
-    const files = event.dataTransfer?.files;
-    if (!files || files.length === 0) return;
-    event.preventDefault();
-    event.stopPropagation();
-    addFilesToDraft(sessionId, actions, files, notify);
-  };
+  const onDragZoneDown = useCallback(
+    (event: React.PointerEvent<HTMLDivElement>): void => {
+      if (occurrence === 'embedded') return;
+      const barNode = cardRef.current?.closest('.dci-bar-root');
+      onDragZonePointerDown?.(event, {
+        sessionId,
+        barRoot: barNode instanceof HTMLElement ? barNode : null,
+        occurrence,
+      });
+    },
+    [occurrence, onDragZonePointerDown, sessionId],
+  );
 
   return (
-    <div className="dci-surface" data-side={side || undefined} data-float={float || undefined}>
+    <div className="dci-surface" data-side={side || undefined} data-float={isFloat || undefined}>
       <div
         className="dci-card"
         data-composer-card="codinput"
+        data-occurrence={occurrence}
+        data-session-id={sessionId}
         data-drop={dropActive || undefined}
         ref={cardRef}
         onPasteCapture={onPasteCapture}
@@ -561,12 +333,12 @@ export function CodinputSurface(props: CodinputSurfaceProps): JSX.Element {
           </Tooltip>
           {/* 主输入卡片：顶部居中抓取条与空白拖动区——一拖自动脱出悬浮，拖回底部自动回普通。
               使用官方 Tooltip 原语保持与其余按钮一致的悬停提示样式（不用原生 title）。 */}
-          {!side ? (
-            <Tooltip label={float ? t('float.dragToMove') : t('float.dragToFloat')} side="top" delayMs={500} portal>
+          {!side && allowFloat ? (
+            <Tooltip label={isFloat ? t('float.dragToMove') : t('float.dragToFloat')} side="top" delayMs={500} portal>
               <div
                 className="dci-float-dragzone"
-                aria-label={float ? t('float.dragToMove') : t('float.dragToFloat')}
-                onPointerDown={onDragZonePointerDown}
+                aria-label={isFloat ? t('float.dragToMove') : t('float.dragToFloat')}
+                onPointerDown={onDragZoneDown}
               />
             </Tooltip>
           ) : null}
@@ -588,9 +360,10 @@ export function CodinputSurface(props: CodinputSurfaceProps): JSX.Element {
           className="dci-body"
           ref={bodyRef}
           data-split={editOn && previewOn}
+          data-resized={!side && !isFloat && bodyHeight !== null ? 'true' : undefined}
           onScrollCapture={syncSplitScroll}
           style={
-            !side && !float && bodyHeight !== null
+            !side && !isFloat && bodyHeight !== null
               ? ({ '--dci-body-h': `${bodyHeight}px`, '--dci-body-max': `${bodyHeight}px` } as React.CSSProperties)
               : undefined
           }
@@ -601,7 +374,7 @@ export function CodinputSurface(props: CodinputSurfaceProps): JSX.Element {
               actions={actions}
               triggers={triggers}
               keyboard={keyboard}
-              onSendGesture={() => sendGesture('enter')}
+              onSendGesture={onEnterSend}
               placeholder={placeholderText}
               viewRef={viewRef}
               editorCtlRef={editorCtlRef}
@@ -609,28 +382,16 @@ export function CodinputSurface(props: CodinputSurfaceProps): JSX.Element {
               onDraftMeta={onDraftMeta}
               onEditorScroll={onEditorScroll}
               bodyRef={bodyRef}
-              autoGrow={!side && !float && bodyHeight === null}
+              autoGrow={!side && !isFloat && bodyHeight === null}
               onCaretMoved={caretMoved}
               disabled={inert || sending}
-              autoFocus={true}
+              autoFocus={occurrence !== 'embedded'}
               solo={!previewOn}
               stateKey={sessionId ?? 'hero'}
             />
           ) : null}
           {previewOn ? (
-            <div className="dci-preview" data-solo={!editOn} ref={previewRef} onClick={onPreviewClick}>
-              {html ? (
-                <div
-                  className="dci-md"
-                  data-dci-md="preview"
-                  data-mono={markdownMono ? 'true' : undefined}
-                  ref={previewBodyRef}
-                  dangerouslySetInnerHTML={{ __html: html }}
-                />
-              ) : (
-                <span style={{ opacity: 0.4 }}>{t('preview.empty')}</span>
-              )}
-            </div>
+            <PreviewPane html={html} solo={!editOn} previewRef={previewRef} />
           ) : null}
         </div>
 
@@ -649,27 +410,18 @@ export function CodinputSurface(props: CodinputSurfaceProps): JSX.Element {
           primaryRetries={primaryRetries}
           onRetry={onRetry}
           onStop={onStop}
+          subagentActive={continueState?.subagentActive}
           onNotify={notify}
-          onSend={() => sendGesture('click')}
+          onSend={onClickSend}
           primarySubmitMode={primarySubmitMode}
           steeringAvailable={canSteer}
           sendDisabled={sendDisabled}
           inputStandard={inputStandard}
-          draftText={draftText}
+          draftKind={draftKind}
           getDraft={getLiveDraft}
           onBeforeHostAction={onOverlayPointerDown}
         />
       </div>
-
-      {/* Markdown 图片大图灯箱（用户消息侧同组件同行为）。 */}
-      {lightbox ? (
-        <ImageLightbox
-          src={lightbox.src}
-          alt={lightbox.alt}
-          labels={{ dialog: t('image.preview'), close: t('image.closePreview') }}
-          onClose={() => setLightbox(null)}
-        />
-      ) : null}
     </div>
   );
 }
@@ -686,5 +438,3 @@ function notifyFor(sessionId: string | undefined): ((level: 'info' | 'error', te
     }
   };
 }
-
-export type { InputActions };

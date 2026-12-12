@@ -15,8 +15,8 @@
 
 import { registerMarkdownExtension } from './index';
 import { activateCodeBlocks, renderCodeBlock } from './code';
-import { activateMath, mathMarkedExtensions } from './math';
-import { activateMermaid } from './mermaid';
+import { activateMath, disposeKatexCss, mathMarkedExtensions } from './math';
+import { activateMermaid, disposeMermaid } from './mermaid';
 
 let disposer: (() => void) | null = null;
 
@@ -68,6 +68,8 @@ export function registerHeavyMarkdown(): () => void {
         // 注销异常不应中断组件卸载。
       }
     }
+    disposeKatexCss();
+    disposeMermaid();
     disposer = null;
   };
   return disposer;
@@ -90,7 +92,7 @@ export const heavyMarkdownStyles = `
 .dci-md .dci-md-copy:focus-visible { outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, #4c8dff)); outline-offset: 1px; }
 .dci-md .dci-md-copy-glyph { width: 12px; height: 12px; flex: none; background-color: currentColor;
   -webkit-mask: var(--dci-md-icon-copy) center / 12px 12px no-repeat; mask: var(--dci-md-icon-copy) center / 12px 12px no-repeat; }
-.dci-md .dci-md-copy[data-dci-copied='true'] { color: var(--dsw-alias-state-success-primary, #2f9e6e); }
+.dci-md .dci-md-copy[data-dci-copied='true'] { color: color-mix(in srgb, var(--dsw-alias-state-success-primary, #2f9e6e) 55%, var(--dsw-alias-label-primary, currentColor) 45%); }
 .dci-md .dci-md-copy[data-dci-copied='true'] .dci-md-copy-glyph {
   -webkit-mask-image: var(--dci-md-icon-check); mask-image: var(--dci-md-icon-check); }
 .dci-md .dci-md-copy-text { white-space: nowrap; }
@@ -103,18 +105,18 @@ export const heavyMarkdownStyles = `
 .dci-md .hljs { color: var(--dsw-alias-label-primary, currentColor); background: transparent; }
 .dci-md .hljs-comment, .dci-md .hljs-quote { color: var(--dsw-alias-label-tertiary, color-mix(in srgb, currentColor 55%, transparent)); font-style: italic; }
 .dci-md .hljs-keyword, .dci-md .hljs-selector-tag, .dci-md .hljs-literal, .dci-md .hljs-doctag,
-.dci-md .hljs-name, .dci-md .hljs-tag { color: var(--dsw-alias-state-business-primary, #79a7ff); }
+.dci-md .hljs-name, .dci-md .hljs-tag { color: color-mix(in srgb, var(--dsw-alias-state-business-primary, #4c8dff) 55%, var(--dsw-alias-label-primary, currentColor) 45%); }
 .dci-md .hljs-string, .dci-md .hljs-regexp, .dci-md .hljs-addition, .dci-md .hljs-attribute,
-.dci-md .hljs-meta .hljs-string, .dci-md .hljs-template-tag { color: var(--dsw-alias-state-success-primary, #6fcf97); }
+.dci-md .hljs-meta .hljs-string, .dci-md .hljs-template-tag { color: color-mix(in srgb, var(--dsw-alias-state-success-primary, #2f9e6e) 55%, var(--dsw-alias-label-primary, currentColor) 45%); }
 .dci-md .hljs-number, .dci-md .hljs-symbol, .dci-md .hljs-bullet, .dci-md .hljs-variable,
 .dci-md .hljs-template-variable, .dci-md .hljs-selector-attr, .dci-md .hljs-selector-pseudo,
-.dci-md .hljs-link { color: var(--dsw-alias-state-warn-primary, #e5b567); }
+.dci-md .hljs-link { color: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d9a400) 55%, var(--dsw-alias-label-primary, currentColor) 45%); }
 .dci-md .hljs-title, .dci-md .hljs-title.class_, .dci-md .hljs-title.function_, .dci-md .hljs-section,
-.dci-md .hljs-selector-id { color: var(--dsw-alias-state-business-primary, #79a7ff); font-weight: 600; }
+.dci-md .hljs-selector-id { color: color-mix(in srgb, var(--dsw-alias-state-business-primary, #4c8dff) 55%, var(--dsw-alias-label-primary, currentColor) 45%); font-weight: 600; }
 .dci-md .hljs-attr, .dci-md .hljs-property, .dci-md .hljs-params, .dci-md .hljs-subst { color: var(--dsw-alias-label-primary, currentColor); }
-.dci-md .hljs-built_in, .dci-md .hljs-type, .dci-md .hljs-class .hljs-title { color: var(--dsw-alias-state-success-primary, #6fcf97); }
+.dci-md .hljs-built_in, .dci-md .hljs-type, .dci-md .hljs-class .hljs-title { color: color-mix(in srgb, var(--dsw-alias-state-success-primary, #2f9e6e) 55%, var(--dsw-alias-label-primary, currentColor) 45%); }
 .dci-md .hljs-meta { color: var(--dsw-alias-label-tertiary, color-mix(in srgb, currentColor 58%, transparent)); }
-.dci-md .hljs-deletion { color: var(--dsw-alias-state-error-primary, #e5484d); }
+.dci-md .hljs-deletion { color: color-mix(in srgb, var(--dsw-alias-state-error-primary, #e5484d) 55%, var(--dsw-alias-label-primary, currentColor) 45%); }
 .dci-md .hljs-emphasis { font-style: italic; }
 .dci-md .hljs-strong { font-weight: 700; }
 

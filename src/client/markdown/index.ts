@@ -1,7 +1,7 @@
 /**
  * 统一 Markdown 渲染管线的**唯一入口**。
  *
- * 预览面板（CodinputSurface）与用户消息（UserMessageMarkdown）都只调
+ * 预览面板（PreviewPane）与用户消息（UserMessageMarkdown）经 `MarkdownView` 统一调
  * `renderMarkdown(text)`：同步、返回已净化 HTML，两处输出逐字节一致。
  * 渲染之外的 DOM 交互（图片灯箱、wikilink 复制、扩展渲染的异步激活）由本模块
  * 的辅助函数接管，组件侧只挂一个 onClick + 一个 activateMarkdown effect。
@@ -33,7 +33,8 @@
 
 import { Marked, type MarkedExtension } from 'marked';
 import { diagError } from '../diag';
-import { escapeHtml, sanitizeMarkdown, type SanitizeExtras } from './sanitize';
+import { copyTextToClipboard } from './clipboard';
+import { escapeHtml, isHttpImageUrl, sanitizeMarkdown, type SanitizeExtras } from './sanitize';
 import {
   beginFootnoteRender,
   buildFootnotesHtml,
@@ -43,7 +44,7 @@ import {
 } from './extensions';
 import { markdownStyles } from './styles';
 
-export { markdownStyles };
+export { copyTextToClipboard, markdownStyles };
 
 /** 渲染面：预览面板 / 用户消息气泡（扩展渲染 可据此做差异化激活）。 */
 export type MarkdownSurface = 'preview' | 'user-message';
@@ -122,14 +123,17 @@ export function registerMarkdownExtension(extension: MarkdownExtension): () => v
   };
 }
 
-/** 当前已注册的扩展名（诊断 / QA 用）。 */
-export function registeredMarkdownExtensions(): string[] {
-  return extensions.map((extension) => extension.name);
-}
-
 /* ---------- 渲染 ---------- */
 
 let renderSeq = 0;
+
+function parseSync(markdown: string): string {
+  const parsed = parser.parse(markdown, { async: false }) as unknown;
+  if (typeof parsed !== 'string') {
+    throw new Error('markdown: async marked extensions are not supported by renderMarkdown()');
+  }
+  return parsed;
+}
 
 /**
  * 把 Markdown 渲染成可安全 `dangerouslySetInnerHTML` 的 HTML（同步）。
@@ -137,28 +141,25 @@ let renderSeq = 0;
  * 错误进 `__dshCodinputErrs`（不把未净化 HTML 塞进 DOM）。
  */
 export function renderMarkdown(text: string, _options: RenderMarkdownOptions = {}): string {
-  const source = typeof text === 'string' ? text : '';
+  const source = typeof text === 'string' ? text.replace(/\r\n?/gu, '\n') : '';
   if (source.trim() === '') return '';
   const renderId = ++renderSeq;
   try {
     const { text: body, definitions } = extractFootnotes(source);
     const numbers = new Map(definitions.map((definition) => [definition.id, definition.number] as const));
     beginFootnoteRender({ prefix: `dci-md-${renderId}-`, numbers, shownRefs: new Map() });
-    const parsed = parser.parse(body, { async: false }) as unknown;
-    if (typeof parsed !== 'string') {
-      throw new Error('markdown: async marked extensions are not supported by renderMarkdown()');
-    }
-    let html = parsed;
+    let html = parseSync(body);
     if (definitions.length > 0) {
-      html += buildFootnotesHtml(definitions, (markdown) => parser.parse(markdown, { async: false }));
+      html += buildFootnotesHtml(definitions, parseSync);
     }
     return sanitizeMarkdown(html, sanitizeExtras);
   } catch (error) {
     diagError('markdown.render', error);
+    const fallback = `<p>${escapeHtml(source).replace(/\n/gu, '<br>')}</p>`;
     try {
-      return sanitizeMarkdown(`<p>${escapeHtml(source).replace(/\n/gu, '<br>')}</p>`, sanitizeExtras);
+      return sanitizeMarkdown(fallback, sanitizeExtras);
     } catch {
-      return '';
+      return fallback;
     }
   } finally {
     endFootnoteRender();
@@ -201,10 +202,9 @@ export interface MarkdownImageTarget {
   alt: string;
 }
 
-interface MarkdownActivation {
-  image?: MarkdownImageTarget;
-  wikilink?: string;
-}
+type MarkdownActivation =
+  | { kind: 'image'; image: MarkdownImageTarget }
+  | { kind: 'wikilink'; target: string; element: HTMLElement };
 
 /** 从点击目标解析出「Markdown 根内的图片 / wikilink」。 */
 function activationFromEvent(event: { target: EventTarget | null }): MarkdownActivation | null {
@@ -215,36 +215,14 @@ function activationFromEvent(event: { target: EventTarget | null }): MarkdownAct
   const image = target.closest('img');
   if (image && root.contains(image)) {
     const src = image.getAttribute('src') ?? '';
-    if (/^https?:\/\//i.test(src)) return { image: { src, alt: image.getAttribute('alt') ?? '' } };
+    if (isHttpImageUrl(src)) return { kind: 'image', image: { src, alt: image.getAttribute('alt') ?? '' } };
   }
   const wikilink = target.closest('[data-dci-wikilink]');
-  if (wikilink && root.contains(wikilink)) {
+  if (wikilink instanceof HTMLElement && root.contains(wikilink)) {
     const value = wikilink.getAttribute('data-dci-wikilink') ?? '';
-    if (value !== '') return { wikilink: value };
+    if (value !== '') return { kind: 'wikilink', target: value, element: wikilink };
   }
   return null;
-}
-
-/** 剪贴板写入（含旧 API 兜底；保留官方复制钮同款实现）。 */
-export async function copyTextToClipboard(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    try {
-      const area = document.createElement('textarea');
-      area.value = text;
-      area.style.position = 'fixed';
-      area.style.opacity = '0';
-      document.body.appendChild(area);
-      area.select();
-      const ok = document.execCommand('copy');
-      area.remove();
-      return ok;
-    } catch {
-      return false;
-    }
-  }
 }
 
 const wikilinkTimers = new WeakMap<HTMLElement, number>();
@@ -277,17 +255,15 @@ export function handleMarkdownClick(
 ): boolean {
   const activation = activationFromEvent(event);
   if (!activation) return false;
-  if (activation.image) {
+  if (activation.kind === 'image') {
     event.preventDefault?.();
     handlers.onImage?.(activation.image);
     return true;
   }
-  const target = activation.wikilink as string;
+  const { target, element } = activation;
   event.preventDefault?.();
-  const element =
-    event.target instanceof Element ? event.target.closest<HTMLElement>('[data-dci-wikilink]') : null;
   void copyTextToClipboard(target).then((ok) => {
-    if (!ok || !element) return;
+    if (!ok || !element.isConnected) return;
     flashWikilinkCopied(element);
     handlers.onWikilink?.(target);
   });

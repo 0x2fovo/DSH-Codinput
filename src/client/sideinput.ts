@@ -12,6 +12,7 @@
  */
 
 import { useCallback, useSyncExternalStore } from 'react';
+import { createEmitter } from './emitter';
 
 export interface SidebarCarryState {
   /** 官方可见判定（useTabInfo().tab.visible）：展开且为激活标签，或浮动面板。 */
@@ -39,7 +40,7 @@ const CARRIED_VISIBLE: SidebarCarrySummary = Object.freeze({ carried: true, coll
 const CARRIED_COLLAPSED: SidebarCarrySummary = Object.freeze({ carried: true, collapsed: true });
 
 const claims = new Map<number, SidebarCarryState & { sessionId: string }>();
-const listeners = new Set<() => void>();
+const emitter = createEmitter('sideinput');
 let nextToken = 1;
 /** 快照：被侧栏承载的会话（挂载即承载）→ 可见性/展开态 + 编辑面持有者令牌。 */
 let snapshot: ReadonlyMap<string, SidebarCarryState & { owner: number }> = new Map();
@@ -66,13 +67,18 @@ function recompute(): void {
     // 正在看的标签只剩提示），同可见时归最早声明者，杜绝双编辑面。
     if (!prev) {
       next.set(claim.sessionId, { visible: claim.visible, expanded: claim.expanded, owner: token });
-    } else if (!prev.visible && claim.visible) {
-      next.set(claim.sessionId, { visible: true, expanded: claim.expanded, owner: token });
+    } else {
+      const expanded = prev.expanded || claim.expanded;
+      if (!prev.visible && claim.visible) {
+        next.set(claim.sessionId, { visible: true, expanded, owner: token });
+      } else if (expanded !== prev.expanded) {
+        prev.expanded = expanded;
+      }
     }
   }
   if (sameSnapshot(next)) return;
   snapshot = next;
-  for (const fn of listeners) fn();
+  emitter.emit();
 }
 
 /** 侧栏 body 声明承载本会话输入；返回句柄，卸载时 release。 */
@@ -143,11 +149,14 @@ export function subscribeSidebarTabClose(fn: (sessionId: string) => void): () =>
   };
 }
 
-export function subscribeSidebarInput(fn: () => void): () => void {
-  listeners.add(fn);
-  return () => {
-    listeners.delete(fn);
-  };
+export const subscribeSidebarInput = emitter.subscribe;
+
+/** 插件卸载时清空侧栏承载总线状态与订阅。 */
+export function clearSidebarInput(): void {
+  claims.clear();
+  snapshot = new Map();
+  emitter.clear();
+  tabCloseListeners.clear();
 }
 
 /** 归属订阅（body 用）：令牌变化、其他 body 挂载/卸载都会重渲染（useSyncExternalStore 无撕裂）。 */

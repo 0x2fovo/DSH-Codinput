@@ -12,8 +12,15 @@
  * 按 `(entry × sessionId × generation)` 的 O(1) 缓存，直调即可同步换代。
  */
 
-import { createElement, memo, useMemo } from 'react';
-import { EntryBoundary, entryInjectProps, firstComponentEntry, translatorFor, useSlotEntries } from './slotEntry';
+import { memo, useCallback, useEffect, useMemo, useRef } from 'react';
+import {
+  entryId,
+  firstComponentEntry,
+  renderSlotEntry,
+  resolveSlotInject,
+  translatorFor,
+  useSlotEntries,
+} from './slotEntry';
 
 const ACTIVITY_SLOT = 'conversation.input.activity';
 const VOICE_NS_FALLBACK = 'voice-input';
@@ -36,25 +43,42 @@ export const VoiceActivity = memo(function VoiceActivity(props: VoiceActivityPro
 
   // single 槽位赢家 = 优先级最低者 = entries 首个（register 即按优先级排序）。
   const entry = useMemo(() => firstComponentEntry(entries), [entries]);
-  // 直调 entryInjectProps（内部自带 sessionGeneration 换代缓存），避免切回会话时读到旧代。
-  const injected = entry && sessionId ? entryInjectProps(entry, sessionId) : null;
+  // 直调 resolveSlotInject（内部自带 sessionGeneration 换代缓存），避免切回会话时读到旧代。
+  const resolvedInject = entry && sessionId ? resolveSlotInject(entry, sessionId) : undefined;
+  const injected = resolvedInject && !resolvedInject.failed ? resolvedInject.props : null;
   const translator = useMemo(() => (entry ? translatorFor(entry, VOICE_NS_FALLBACK) : null), [entry]);
+  const activeEntryReady = Boolean(entry && sessionId && injected && translator);
+
+  const onActiveChangeRef = useRef(onActiveChange);
+  onActiveChangeRef.current = onActiveChange;
+
+  // 若语音条目在录音期间卸载、禁用或注入失败，强制复位工具栏隐藏态，避免工具行永久锁死。
+  useEffect(() => {
+    if (!activeEntryReady) {
+      onActiveChangeRef.current(false);
+    }
+    return () => {
+      onActiveChangeRef.current(false);
+    };
+  }, [activeEntryReady]);
+
+  const handleBoundaryError = useCallback(() => {
+    onActiveChangeRef.current(false);
+  }, []);
 
   if (!entry || !sessionId || !injected || !translator) return null;
 
+  const effectiveStandard =
+    standard && 'inputActions' in standard ? standard : { ...(standard ?? {}), inputActions };
+
   // 官方 renderEntry 展开顺序：standard kit → inject 面 → 条目词典 t → owner props。
   // owner props 最后展开（与官方一致：条目 inject 不得覆盖 locked/onActiveChange）。
-  return createElement(
-    EntryBoundary,
-    { resetKey: sessionId, entry },
-    createElement(entry.component as React.ComponentType<Record<string, unknown>>, {
-      ...(standard ?? {}),
-      sessionId,
-      inputActions,
-      ...injected,
-      t: translator,
-      locked,
-      onActiveChange,
-    }),
-  );
+  return renderSlotEntry(entry, `activity:${entryId(entry, 0)}`, {
+    sessionId,
+    standard: effectiveStandard,
+    ownerProps: { locked, onActiveChange },
+    resolvedInject,
+    translator,
+    onError: handleBoundaryError,
+  });
 });

@@ -5,7 +5,7 @@
  * See scripts/verify/README.md for usage and rationale.
  */
 import { spawn } from 'node:child_process'
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -17,6 +17,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms))
 async function fetchJson(url, opts) {
   const res = await fetch(url, opts)
   const text = await res.text()
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status} from ${url}: ${text.slice(0, 200)}`)
+  }
   try {
     return JSON.parse(text)
   } catch {
@@ -41,6 +44,14 @@ export async function waitForCdp(port, timeoutMs = 30000) {
   throw new Error(`CDP endpoint on :${port} not ready after ${timeoutMs}ms (${lastErr})`)
 }
 
+function cleanupTempDir(dir) {
+  try {
+    rmSync(dir, { recursive: true, force: true })
+  } catch {
+    /* ignore lingering OS file lock */
+  }
+}
+
 /**
  * Launch a headless Edge (or Chrome) and return a CDP connection plus lifecycle.
  * @param {{port?:number,userDataDir?:string,headless?:boolean,exe?:string,windowSize?:string,extraArgs?:string[],profileDir?:string}} options
@@ -50,6 +61,7 @@ export async function launchBrowser(options = {}) {
   const exe = options.exe ?? DEFAULT_EDGE
   const headless = options.headless !== false
   const windowSize = options.windowSize ?? '1440,900'
+  const ownsProfileDir = !options.profileDir && !options.userDataDir
   const userDataDir =
     options.profileDir ?? options.userDataDir ?? mkdtempSync(join(tmpdir(), 'dci-verify-edge-'))
   const args = [
@@ -68,10 +80,25 @@ export async function launchBrowser(options = {}) {
     'about:blank',
     ...(options.extraArgs ?? []),
   ]
-  if (!existsSync(exe)) throw new Error(`browser executable not found: ${exe}`)
+  if (!existsSync(exe)) {
+    if (ownsProfileDir) cleanupTempDir(userDataDir)
+    throw new Error(`browser executable not found: ${exe}`)
+  }
   const child = spawn(exe, args, { stdio: 'ignore', windowsHide: true })
-  const version = await waitForCdp(port)
-  const browser = await CDP.connect(version.webSocketDebuggerUrl)
+  let version
+  let browser
+  try {
+    version = await waitForCdp(port)
+    browser = await CDP.connect(version.webSocketDebuggerUrl)
+  } catch (error) {
+    try {
+      child.kill()
+    } catch {
+      /* ignore */
+    }
+    if (ownsProfileDir) cleanupTempDir(userDataDir)
+    throw error
+  }
   return {
     child,
     port,
@@ -80,7 +107,7 @@ export async function launchBrowser(options = {}) {
     browser,
     async close() {
       try {
-        await browser.send('Browser.close')
+        await browser.send('Browser.close', {}, undefined, 5000)
       } catch {
         /* browser may already be gone */
       }
@@ -94,6 +121,10 @@ export async function launchBrowser(options = {}) {
         child.kill()
       } catch {
         /* ignore */
+      }
+      if (ownsProfileDir) {
+        await sleep(150)
+        cleanupTempDir(userDataDir)
       }
     },
   }
@@ -109,7 +140,10 @@ export class CDP {
     this.listeners = new Set()
     ws.addEventListener('message', ev => this.#onMessage(ev))
     ws.addEventListener('close', () => {
-      for (const { reject } of this.pending.values()) reject(new Error('CDP socket closed'))
+      for (const entry of this.pending.values()) {
+        clearTimeout(entry.timer)
+        entry.reject(new Error('CDP socket closed'))
+      }
       this.pending.clear()
     })
   }
@@ -122,7 +156,7 @@ export class CDP {
         clearTimeout(timer)
         resolve()
       }, { once: true })
-      ws.addEventListener('error', ev => {
+      ws.addEventListener('error', () => {
         clearTimeout(timer)
         reject(new Error(`WebSocket error: ${url}`))
       }, { once: true })
@@ -141,6 +175,7 @@ export class CDP {
       const entry = this.pending.get(msg.id)
       if (!entry) return
       this.pending.delete(msg.id)
+      clearTimeout(entry.timer)
       if (msg.error) entry.reject(new Error(`CDP ${entry.method} failed: ${msg.error.message}`))
       else entry.resolve(msg.result)
       return
@@ -153,16 +188,22 @@ export class CDP {
     return () => this.listeners.delete(fn)
   }
 
-  send(method, params = {}, sessionId) {
+  send(method, params = {}, sessionId, timeoutMs = 30000) {
     const id = this.nextId++
     const payload = { id, method, params }
     if (sessionId) payload.sessionId = sessionId
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject, method })
+      const timer = setTimeout(() => {
+        if (this.pending.delete(id)) {
+          reject(new Error(`CDP ${method} timed out after ${timeoutMs}ms`))
+        }
+      }, timeoutMs)
+      this.pending.set(id, { resolve, reject, method, timer })
       try {
         this.ws.send(JSON.stringify(payload))
       } catch (error) {
         this.pending.delete(id)
+        clearTimeout(timer)
         reject(error)
       }
     })
@@ -213,8 +254,8 @@ export class Page {
     return page
   }
 
-  send(method, params = {}) {
-    return this.cdp.send(method, params, this.sessionId)
+  send(method, params = {}, timeoutMs) {
+    return this.cdp.send(method, params, this.sessionId, timeoutMs)
   }
 
   async navigate(url, { timeoutMs = 30000 } = {}) {
@@ -233,7 +274,7 @@ export class Page {
       awaitPromise: true,
       userGesture: true,
       timeout: timeoutMs,
-    })
+    }, timeoutMs + 5000)
     if (result.exceptionDetails) {
       const d = result.exceptionDetails
       throw new Error(
@@ -270,43 +311,9 @@ export class Page {
     await this.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button, clickCount })
   }
 
-  async clickSelector(selector, { timeoutMs = 10000 } = {}) {
-    const rect = await this.waitFor(
-      `(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return null; const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height }; })()`,
-      v => v && v.w > 0 && v.h > 0,
-      { timeoutMs, label: `clickable ${selector}` },
-    )
-    await this.click(rect.x, rect.y)
-    return rect
-  }
-
   /** Insert text at the current DOM selection (works for CodeMirror contenteditable). */
   async insertText(text) {
     await this.send('Input.insertText', { text })
-  }
-
-  /** Press a single key with keydown/keyup (and optional char insertion). */
-  async pressKey(key, opts = {}) {
-    const { code = key, windowsVirtualKeyCode, text, modifiers = 0 } = opts
-    const base = {
-      key,
-      code,
-      windowsVirtualKeyCode,
-      nativeVirtualKeyCode: windowsVirtualKeyCode,
-      modifiers,
-    }
-    await this.send('Input.dispatchKeyEvent', { type: 'keyDown', ...base, ...(text ? { text } : {}) })
-    if (text) await this.send('Input.dispatchKeyEvent', { type: 'char', ...base, text })
-    await this.send('Input.dispatchKeyEvent', { type: 'keyUp', ...base })
-  }
-
-  /** Type a literal string, one key event per character. */
-  async typeText(text) {
-    const special = { '/': { code: 'Slash', windowsVirtualKeyCode: 191 }, '@': { code: 'Digit2', windowsVirtualKeyCode: 50, modifiers: 8 } }
-    for (const ch of text) {
-      const s = special[ch]
-      await this.pressKey(ch, s ? { ...s, text: ch } : { text: ch })
-    }
   }
 
   async screenshot(path) {
