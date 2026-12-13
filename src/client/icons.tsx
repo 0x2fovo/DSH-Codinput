@@ -1,195 +1,76 @@
-/** 内联图标：lucide Outline 线性风格，对齐官方输入框视觉（stroke=currentColor）。 */
-
-import type { JSX } from 'react';
+import type { JSX, ReactNode } from 'react';
 
 export interface IconProps {
   size?: number;
   className?: string;
 }
 
-function svg(paths: JSX.Element, size: number | undefined, className: string | undefined, stroke = 'currentColor'): JSX.Element {
-  return (
+const makeIcon =
+  (vb: number, def: number, body: ReactNode, outline?: string) =>
+  ({ size = def, className }: IconProps): JSX.Element => (
     <svg
       xmlns="http://www.w3.org/2000/svg"
-      width={size ?? 16}
-      height={size ?? 16}
-      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      viewBox={`0 0 ${vb} ${vb}`}
       fill="none"
-      stroke={stroke}
-      strokeWidth={2}
-      strokeLinecap="round"
-      strokeLinejoin="round"
+      stroke={outline}
+      strokeWidth={outline ? 2 : undefined}
+      strokeLinecap={outline ? 'round' : undefined}
+      strokeLinejoin={outline ? 'round' : undefined}
       className={className}
       aria-hidden="true"
     >
-      {paths}
+      {body}
     </svg>
   );
-}
 
-/**
- * 品牌图形：DSH-Codinput 机型标（代码括号 + 航迹斜杠 + 纸飞机）。
- * 大尺寸原稿见 assets/icon.svg / icon-white.svg；这里是 24 栅格的
- * 小尺寸简化——发卡弯并线、钩脚并入单笔括号，斜杠上收让出机鼻。
- */
+const fillPaths = (list: readonly string[]): JSX.Element => (
+  <>{list.map((d, i) => <path key={i} d={d} fill="currentColor" />)}</>
+);
+
 const BRAND_MARK = (
   <>
-    <path d="M6.2 6.5 2.2 11.5l4 5" />
-    <path d="M17.8 6.5 21.8 11.5l-4 5" />
-    <path d="M10.7 10.4 12.6 4.6" />
-    <path d="M16.9 10.1 7.9 14.4l2.9 1.4.2 2.8q.1.8.8.2l1.1-2.2 2.3 1.4Z" />
-    <path d="M10.8 15.8 16.9 10.1" />
+    {[
+      'M6.2 6.5 2.2 11.5l4 5',
+      'M17.8 6.5 21.8 11.5l-4 5',
+      'M10.7 10.4 12.6 4.6',
+      'M16.9 10.1 7.9 14.4l2.9 1.4.2 2.8q.1.8.8.2l1.1-2.2 2.3 1.4Z',
+      'M10.8 15.8 16.9 10.1',
+    ].map((d, i) => <path key={i} d={d} />)}
   </>
 );
 
-/** 品牌：DSH-Codinput 机型标（悬浮小球 / 侧栏唤回球）。 */
-export function IconBrand({ size, className }: IconProps): JSX.Element {
-  return svg(BRAND_MARK, size, className);
-}
+const SHIELD = (
+  <path
+    d="M8.20554 0.899994L14.7901 3.36857V7.01026C14.7901 12 11.0466 14.2103 8.20554 15.3C5.36446 14.2103 1.62012 12 1.62012 7.01026V3.36857L8.20554 0.899994Z"
+    stroke="currentColor"
+    strokeWidth="1.31831"
+    strokeLinejoin="round"
+  />
+);
 
-/**
- * 品牌彩色标：同一机型标固定鲸鱼蓝（assets/icon.svg 同源 #3964FE），不随
- * currentColor——侧栏标签 chip 与指南页条目用（官方在该两处画的是彩色
- * artwork 同位：FileTypeIcon 文件夹黄、GuideArtworkFiles 彩绘）。
- */
-export function IconBrandLogo({ size, className }: IconProps): JSX.Element {
-  return svg(BRAND_MARK, size, className, '#3964FE');
-}
-
-export function IconEdit({ size, className }: IconProps): JSX.Element {
-  return svg(
-    <>
-      <path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z" />
-      <path d="m15 5 4 4" />
-    </>,
-    size,
-    className,
-  );
-}
-
-export function IconEye({ size, className }: IconProps): JSX.Element {
-  return svg(
-    <>
-      <path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0" />
-      <circle cx="12" cy="12" r="3" />
-    </>,
-    size,
-    className,
-  );
-}
-
-export function IconX({ size, className }: IconProps): JSX.Element {
-  return svg(<path d="M18 6 6 18M6 6l12 12" />, size, className);
-}
-
-// ---------- 官方图标（路径逐字取自宿主 primitives / ui-conversation，保证与官方输入框一致） ----------
-
-const OFFICIAL_SHIELD =
-  'M8.20554 0.899994L14.7901 3.36857V7.01026C14.7901 12 11.0466 14.2103 8.20554 15.3C5.36446 14.2103 1.62012 12 1.62012 7.01026V3.36857L8.20554 0.899994Z';
-const OFFICIAL_SHIELD_CHECK =
-  'M12.1654 5.7552L8.9447 9.41475C8.73044 9.65816 8.53628 9.8804 8.35774 10.0423C8.1713 10.2114 7.94235 10.3717 7.64016 10.4254C7.48207 10.4535 7.32 10.4552 7.16151 10.4294C6.85843 10.3801 6.62728 10.2223 6.43836 10.0559C6.25752 9.89653 6.06037 9.67732 5.84264 9.43705L4.72925 8.20897L5.63557 7.38707L6.74897 8.61594C6.98603 8.87755 7.12974 9.03533 7.24673 9.13839C7.31033 9.19443 7.34485 9.21476 7.35823 9.22122C7.38068 9.22484 7.40352 9.22515 7.42593 9.22122C7.40522 9.22502 7.42893 9.23294 7.53583 9.136C7.65132 9.03126 7.79316 8.87139 8.02643 8.60638L11.2479 4.94763L12.1654 5.7552Z';
-
-/** 官方权限 glyph：read-only（盾+勾）。 */
-export function IconShieldCheckOfficial({ size = 16, className }: IconProps): JSX.Element {
-  return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className} aria-hidden="true">
-      <path d={OFFICIAL_SHIELD} stroke="currentColor" strokeWidth="1.31831" strokeLinejoin="round" />
-      <path d={OFFICIAL_SHIELD_CHECK} fill="currentColor" />
-    </svg>
-  );
-}
-
-/** 官方权限 glyph：workspace-write（盾+横线+铅笔，全 fill）。 */
-export function IconShieldWriteOfficial({ size = 16, className }: IconProps): JSX.Element {
-  return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className} aria-hidden="true">
-      <path
-        d="M8.08887 0.251709C8.20479 0.23085 8.32486 0.241168 8.43652 0.282959L15.0215 2.75171C15.2787 2.84819 15.4492 3.09414 15.4492 3.3689V7.0105C15.4492 7.10986 15.4441 7.2081 15.4414 7.30542C15.0285 7.07175 14.5905 6.87695 14.1309 6.73022V3.82495L8.20508 1.60327L2.2793 3.82495V7.0105C2.27936 9.7171 3.4745 11.5379 5.02734 12.7947C5.01025 12.9942 5 13.1962 5 13.4001C5.00001 13.7617 5.02722 14.1169 5.08008 14.4636C2.91555 13.0393 0.961014 10.752 0.960938 7.0105V3.3689C0.960938 3.09417 1.13146 2.84821 1.38867 2.75171L7.97461 0.282959L8.08887 0.251709Z"
-        fill="currentColor"
-      />
-      <path d="M11.3525 5.64688V6.85688H5V5.64688H11.3525Z" fill="currentColor" />
-      <path d="M9.5824 8.29376V9.50376H5V8.29376H9.5824Z" fill="currentColor" />
-      <path d="M14.6647 15.6852H10.0338C10.3878 15.3751 10.7567 15.0517 11.0772 14.7706C11.2531 14.6164 11.4144 14.4746 11.5511 14.3547H14.6647V15.6852Z" fill="currentColor" />
-      <path d="M8.14852 14.1308L7.33925 15.4976C7.22458 15.6912 7.42245 15.9194 7.63037 15.8333L9.09785 15.2254L15.0399 10.0719L14.0905 8.97733L8.14852 14.1308Z" fill="currentColor" />
-    </svg>
-  );
-}
-
-/** 官方权限 glyph：danger-full-access（盾+两道竖杠）。 */
-export function IconShieldBarsOfficial({ size = 16, className }: IconProps): JSX.Element {
-  return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className} aria-hidden="true">
-      <path d={OFFICIAL_SHIELD} stroke="currentColor" strokeWidth="1.31831" strokeLinejoin="round" />
-      <path d="M9.10094 4.5V8.75939H7.59888V4.5H9.10094Z" fill="currentColor" />
-      <path d="M9.10094 9.8114V11.5H7.59888V9.8114H9.10094Z" fill="currentColor" />
-    </svg>
-  );
-}
-
-/** 官方 IconWarningOutline16（风险确认弹层的警示 glyph，viewBox 14）。 */
-export function IconWarningOfficial({ size = 18, className }: IconProps): JSX.Element {
-  return (
-    <svg width={size} height={size} viewBox="0 0 14 14" fill="none" className={className} aria-hidden="true">
-      <path d="M6.3002 3.32843L7.69986 3.32843L7.69986 7.79657H6.3002L6.3002 3.32843Z" fill="currentColor" />
-      <path d="M6.3002 9.01935H7.69986V10.6711H6.3002V9.01935Z" fill="currentColor" />
-      <path
-        d="M12.6328 6.99976C12.6328 3.88874 10.111 1.36694 7 1.36694C3.88899 1.36695 1.3672 3.88875 1.36719 6.99976C1.36719 10.1108 3.88899 12.6326 7 12.6326C10.111 12.6326 12.6328 10.1108 12.6328 6.99976ZM13.8582 6.99976C13.8582 10.7873 10.7876 13.8579 7 13.8579C3.21244 13.8579 0.141846 10.7873 0.141846 6.99976C0.141857 3.2122 3.21245 0.141612 7 0.141602C10.7876 0.141602 13.8581 3.21219 13.8582 6.99976Z"
-        fill="currentColor"
-      />
-    </svg>
-  );
-}
-
-/** 官方发送箭头（primary 按钮，fill，viewBox 16）。 */
-export function IconSendOfficial({ size = 16, className }: IconProps): JSX.Element {
-  return (
-    <svg width={size} height={size} viewBox="0 0 16 16" className={className} aria-hidden="true">
-      <path
-        d="M8.3125 0.980183C8.66767 1.0531 8.97902 1.20418 9.2627 1.43233C9.48724 1.61297 9.73029 1.85793 9.97949 2.10714L14.707 6.83468L13.293 8.24874L9 3.95577V15.0417H7V3.95577L2.70703 8.24874L1.29297 6.83468L6.02051 2.10714C6.26971 1.85793 6.51277 1.61297 6.7373 1.43233C6.97662 1.23986 7.28445 1.04402 7.6875 0.980183C7.8973 0.947006 8.1031 0.95516 8.3125 0.980183Z"
-        fill="currentColor"
-      />
-    </svg>
-  );
-}
-
-/** 官方停止方块（primary 按钮的 busy 形态，fill）。 */
-export function IconStopOfficial({ size = 16, className }: IconProps): JSX.Element {
-  return (
-    <svg width={size} height={size} viewBox="0 0 16 16" className={className} aria-hidden="true">
-      <rect x="3" y="3" width="10" height="10" rx="3" fill="currentColor" />
-    </svg>
-  );
-}
-
-/**
- * /codinput 命令图标（宿主命令菜单 glyph：品牌机型标，stroke
- * currentColor，与 primitives Icon*Outline16 同尺度——接受 size，命令
- * 菜单里按官方语义渲染为 <icon size={16}/>）。
- */
-export function IconCodinputCommand16({ size = 16, className }: IconProps): JSX.Element {
-  return <IconBrand size={size} className={className} />;
-}
-
-const FILE_BODY =
-  'M8.48924 28H19.5108C21.6479 28 22.7165 28 23.5594 27.6509C24.6833 27.1853 25.5762 26.2924 26.0417 25.1685C26.3909 24.3256 26.3909 23.257 26.3909 21.1199V8.79443C26.3909 8.32877 26.3909 8.09593 26.3471 7.87507C26.2887 7.58058 26.173 7.30042 26.0067 7.05048C25.882 6.86303 25.7177 6.69799 25.3893 6.36792L20.0611 1.01354C19.7304 0.681235 19.5651 0.515081 19.3769 0.38885C19.126 0.220541 18.8443 0.103463 18.5481 0.0443412C18.3259 0 18.0915 0 17.6226 0H8.48924C6.35209 0 5.28351 0 4.4406 0.349145C3.31672 0.814671 2.4238 1.70759 1.95828 2.83147C1.60913 3.67438 1.60913 4.74296 1.60913 6.88011V21.1199C1.60913 23.257 1.60913 24.3256 1.95828 25.1685C2.4238 26.2924 3.31672 27.1853 4.4406 27.6509C5.28351 28 6.35209 28 8.48924 28Z';
-const FILE_FOLD =
-  'M26.3909 7.37445L19.0525 0V3.77445C19.0525 4.89271 19.0525 5.45184 19.2352 5.89289C19.4788 6.48096 19.946 6.94818 20.5341 7.19176C20.9751 7.37445 21.5342 7.37445 22.6525 7.37445H26.3909Z';
-
-/** 官方 FileTypeIcon 的通用文件 glyph（28×28 视图框，fill 自带轮廓）。 */
-export function FileGlyph({ size = 28, className }: IconProps): JSX.Element {
-  return (
-    <svg width={size} height={size} viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
-      <path d={FILE_BODY} fill="currentColor" />
-      <path d={FILE_FOLD} fill="var(--dsw-static-neutral-00, #fff)" fillOpacity="0.7" />
-    </svg>
-  );
-}
-
-/** 菜单/选择器项选中勾（描边勾，14-16）。 */
-export function MenuCheck({ size = 16, className }: IconProps): JSX.Element {
-  return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className} aria-hidden="true">
-      <path d="M3 8.5L6.5 12L13 4.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
-}
+export const IconBrand = makeIcon(24, 16, BRAND_MARK, 'currentColor');
+export const IconBrandLogo = makeIcon(24, 16, BRAND_MARK, '#3964FE');
+export const IconCodinputCommand16 = IconBrand;
+export const IconX = makeIcon(24, 16, <path d="M18 6 6 18M6 6l12 12" />, 'currentColor');
+export const IconEdit = makeIcon(24, 16, <><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z" /><path d="m15 5 4 4" /></>, 'currentColor');
+export const IconEye = makeIcon(24, 16, <><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0" /><circle cx="12" cy="12" r="3" /></>, 'currentColor');
+export const IconShieldCheckOfficial = makeIcon(16, 16, <>{SHIELD}<path d="M12.1654 5.7552L8.9447 9.41475C8.73044 9.65816 8.53628 9.8804 8.35774 10.0423C8.1713 10.2114 7.94235 10.3717 7.64016 10.4254C7.48207 10.4535 7.32 10.4552 7.16151 10.4294C6.85843 10.3801 6.62728 10.2223 6.43836 10.0559C6.25752 9.89653 6.06037 9.67732 5.84264 9.43705L4.72925 8.20897L5.63557 7.38707L6.74897 8.61594C6.98603 8.87755 7.12974 9.03533 7.24673 9.13839C7.31033 9.19443 7.34485 9.21476 7.35823 9.22122C7.38068 9.22484 7.40352 9.22515 7.42593 9.22122C7.40522 9.22502 7.42893 9.23294 7.53583 9.136C7.65132 9.03126 7.79316 8.87139 8.02643 8.60638L11.2479 4.94763L12.1654 5.7552Z" fill="currentColor" /></>);
+export const IconShieldWriteOfficial = makeIcon(16, 16, fillPaths([
+  'M8.08887 0.251709C8.20479 0.23085 8.32486 0.241168 8.43652 0.282959L15.0215 2.75171C15.2787 2.84819 15.4492 3.09414 15.4492 3.3689V7.0105C15.4492 7.10986 15.4441 7.2081 15.4414 7.30542C15.0285 7.07175 14.5905 6.87695 14.1309 6.73022V3.82495L8.20508 1.60327L2.2793 3.82495V7.0105C2.27936 9.7171 3.4745 11.5379 5.02734 12.7947C5.01025 12.9942 5 13.1962 5 13.4001C5.00001 13.7617 5.02722 14.1169 5.08008 14.4636C2.91555 13.0393 0.961014 10.752 0.960938 7.0105V3.3689C0.960938 3.09417 1.13146 2.84821 1.38867 2.75171L7.97461 0.282959L8.08887 0.251709Z',
+  'M11.3525 5.64688V6.85688H5V5.64688H11.3525Z',
+  'M9.5824 8.29376V9.50376H5V8.29376H9.5824Z',
+  'M14.6647 15.6852H10.0338C10.3878 15.3751 10.7567 15.0517 11.0772 14.7706C11.2531 14.6164 11.4144 14.4746 11.5511 14.3547H14.6647V15.6852Z',
+  'M8.14852 14.1308L7.33925 15.4976C7.22458 15.6912 7.42245 15.9194 7.63037 15.8333L9.09785 15.2254L15.0399 10.0719L14.0905 8.97733L8.14852 14.1308Z',
+]));
+export const IconShieldBarsOfficial = makeIcon(16, 16, <>{SHIELD}{fillPaths(['M9.10094 4.5V8.75939H7.59888V4.5H9.10094Z', 'M9.10094 9.8114V11.5H7.59888V9.8114H9.10094Z'])}</>);
+export const IconWarningOfficial = makeIcon(14, 18, fillPaths([
+  'M6.3002 3.32843L7.69986 3.32843L7.69986 7.79657H6.3002L6.3002 3.32843Z',
+  'M6.3002 9.01935H7.69986V10.6711H6.3002V9.01935Z',
+  'M12.6328 6.99976C12.6328 3.88874 10.111 1.36694 7 1.36694C3.88899 1.36695 1.3672 3.88875 1.36719 6.99976C1.36719 10.1108 3.88899 12.6326 7 12.6326C10.111 12.6326 12.6328 10.1108 12.6328 6.99976ZM13.8582 6.99976C13.8582 10.7873 10.7876 13.8579 7 13.8579C3.21244 13.8579 0.141846 10.7873 0.141846 6.99976C0.141857 3.2122 3.21245 0.141612 7 0.141602C10.7876 0.141602 13.8581 3.21219 13.8582 6.99976Z',
+]));
+export const IconSendOfficial = makeIcon(16, 16, <path d="M8.3125 0.980183C8.66767 1.0531 8.97902 1.20418 9.2627 1.43233C9.48724 1.61297 9.73029 1.85793 9.97949 2.10714L14.707 6.83468L13.293 8.24874L9 3.95577V15.0417H7V3.95577L2.70703 8.24874L1.29297 6.83468L6.02051 2.10714C6.26971 1.85793 6.51277 1.61297 6.7373 1.43233C6.97662 1.23986 7.28445 1.04402 7.6875 0.980183C7.8973 0.947006 8.1031 0.95516 8.3125 0.980183Z" fill="currentColor" />);
+export const IconStopOfficial = makeIcon(16, 16, <rect x="3" y="3" width="10" height="10" rx="3" fill="currentColor" />);
+export const FileGlyph = makeIcon(28, 28, <><path d="M8.48924 28H19.5108C21.6479 28 22.7165 28 23.5594 27.6509C24.6833 27.1853 25.5762 26.2924 26.0417 25.1685C26.3909 24.3256 26.3909 23.257 26.3909 21.1199V8.79443C26.3909 8.32877 26.3909 8.09593 26.3471 7.87507C26.2887 7.58058 26.173 7.30042 26.0067 7.05048C25.882 6.86303 25.7177 6.69799 25.3893 6.36792L20.0611 1.01354C19.7304 0.681235 19.5651 0.515081 19.3769 0.38885C19.126 0.220541 18.8443 0.103463 18.5481 0.0443412C18.3259 0 18.0915 0 17.6226 0H8.48924C6.35209 0 5.28351 0 4.4406 0.349145C3.31672 0.814671 2.4238 1.70759 1.95828 2.83147C1.60913 3.67438 1.60913 4.74296 1.60913 6.88011V21.1199C1.60913 23.257 1.60913 24.3256 1.95828 25.1685C2.4238 26.2924 3.31672 27.1853 4.4406 27.6509C5.28351 28 6.35209 28 8.48924 28Z" fill="currentColor" /><path d="M26.3909 7.37445L19.0525 0V3.77445C19.0525 4.89271 19.0525 5.45184 19.2352 5.89289C19.4788 6.48096 19.946 6.94818 20.5341 7.19176C20.9751 7.37445 21.5342 7.37445 22.6525 7.37445H26.3909Z" fill="var(--dsw-static-neutral-00, #fff)" fillOpacity="0.7" /></>);
+export const MenuCheck = makeIcon(16, 16, <path d="M3 8.5L6.5 12L13 4.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />);

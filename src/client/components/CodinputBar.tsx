@@ -1,17 +1,4 @@
-/**
- * 接管条目：conversation.composer.bar（single，priority -1 遮蔽官方条目）。
- * 卸载本条目即官方输入框原样恢复（槽位体系一等机制），草稿不丢。
- * 底部数据行（StatsRow）固定留在原位，按官方语义镜像 conversation.composer.dock。
- *
- * 三态单实例（任一时刻恰好一个入口，且不与官方输入框共存）：
- * - `normal`：接管卡片在原输入位；
- * - `float`：卡片经 FloatingShell portal 悬浮——拖顶部空白区移动、拖边角缩放；
- * - `side`：输入由右侧栏 Codinput 标签承载（本条目渲染小球或 null）。
- *
- * side 由 sideinput 总线的承载态派生（标签 body 挂载即承载），优先级
- * 高于持久化的 normal/float，因此不可能出现 side+float 并存或双实例。
- */
-
+/** 主输入接管条目：`conversation.composer.bar`（priority -1，normal/float/side 三态单实例 + 固定底部 StatsRow）。 */
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import type { ContinueState, InputState, SessionMaybeStandard, SlotRegisterOptions, UseProjection } from '../host-types';
 import { usePref, type CodinputPrefs } from '../prefs';
@@ -24,85 +11,53 @@ import { FloatingShell, FloatModeFeedback, beginFloatDrag } from './FloatingShel
 import { StatsRowMemo } from './StatsRow';
 import { cancelChatFlip, playChatFlip } from '../float-flip';
 import { useStableKit } from './slotEntry';
+import { PLUGIN_ID } from '../util';
 
-/** ComposerBarOwnerProps 切面（官方 bar owner）。 */
 interface BarOwner {
-  variant: 'hero' | 'composer';
-  /** rc.3：同一文档里可挂载多个 composer（main / embedded），文档级粘贴路由据此选举。 */
-  occurrence?: 'main' | 'embedded';
-  blocked?: { readonly reason: string };
-  disabled?: boolean;
-  placeholder?: string;
+  variant: 'hero' | 'composer'; occurrence?: 'main' | 'embedded';
+  blocked?: { readonly reason: string }; disabled?: boolean; placeholder?: string;
 }
-
-/** 槽位作用域里的 bar 完整 props。 */
 type BarProps = BarOwner & BarInjectedFace & SessionMaybeStandard;
 
 const selectMode = (p: CodinputPrefs): CodinputPrefs['mode'] => p.mode;
 const selectIdentity = (s: InputState): InputState => s;
+const OMIT_BAR_VIEW_KEYS = ['running', 'steeringAvailable', 'continueState'] as const;
 
 function CodinputBarView(
-  props: BarProps & {
-    running: boolean;
-    steeringAvailable: boolean;
-    continueState?: ContinueState;
-  },
+  props: BarProps & { running: boolean; steeringAvailable: boolean; continueState?: ContinueState },
 ): JSX.Element {
   const {
-    variant,
-    blocked,
-    disabled,
-    placeholder,
-    sessionId,
-    useInput,
-    inputActions,
-    useProjection,
-    running,
-    steeringAvailable,
-    continueState,
+    variant, blocked, disabled, placeholder, sessionId, useInput, inputActions, useProjection,
+    running, steeringAvailable, continueState,
   } = props;
   const state = useInput(selectIdentity);
   const occurrence: 'main' | 'embedded' = props.occurrence ?? 'main';
   const isDisabled = disabled === true;
   const isBlocked = blocked !== undefined;
-  // bar 注入面与 owner 态转存给侧栏形态：side 时输入面渲染在另一棵 React 树，
-  // 拿不到 retry / registerFileIntake 与 disabled / blocked / placeholder。
+
   useEffect(() => {
     const face: BarInjectedFace = {
-      retry: props.retry,
-      registerFileIntake: props.registerFileIntake,
-      occurrence,
-      disabled: isDisabled,
-      blocked: isBlocked,
-      placeholder,
+      retry: props.retry, registerFileIntake: props.registerFileIntake,
+      occurrence, disabled: isDisabled, blocked: isBlocked, placeholder,
     };
     setBarInjected(sessionId, face);
     return () => clearBarInjected(sessionId, face);
   }, [sessionId, props.retry, props.registerFileIntake, occurrence, isDisabled, isBlocked, placeholder]);
-  // conversation.input.left/.right 与 composer.dock 条目的 standard props 原样面（剔除 owner props 与注入转换字段）。
-  const inputStandard = useStableKit(props as unknown as Record<string, unknown>, [
-    'running',
-    'steeringAvailable',
-    'continueState',
-  ]);
+
+  const inputStandard = useStableKit(props as unknown as Record<string, unknown>, OMIT_BAR_VIEW_KEYS);
   const sideCarried = useSidebarInputCarried(sessionId);
   const mode = usePref(selectMode);
   const allowFloat = occurrence !== 'embedded';
   const activeMode: 'side' | 'normal' | 'float' = sideCarried ? 'side' : allowFloat && mode === 'float' ? 'float' : 'normal';
 
   const barRef = useRef<HTMLDivElement | null>(null);
-  const prevModeRef = useRef<'side' | 'normal' | 'float'>(activeMode);
-  const prevSessionRef = useRef<string | undefined>(sessionId);
+  const prevRef = useRef({ mode: activeMode, sessionId });
 
-  // 模式切换（normal ↔ float / side）：布局只改一次，用全场景 GPU 合成层 FLIP
-  // 协同平滑衔接聊天区位移、底部渐变底板、归位卡片与回底按钮，零逐帧回流、零闪动。
   useLayoutEffect(() => {
-    const prevMode = prevModeRef.current;
-    const prevSession = prevSessionRef.current;
-    prevModeRef.current = activeMode;
-    prevSessionRef.current = sessionId;
-    if (prevSession === sessionId && prevMode !== activeMode && (prevMode === 'normal' || activeMode === 'normal')) {
-      playChatFlip(prevMode, activeMode, barRef.current, sessionId);
+    const prev = prevRef.current;
+    prevRef.current = { mode: activeMode, sessionId };
+    if (prev.sessionId === sessionId && prev.mode !== activeMode && (prev.mode === 'normal' || activeMode === 'normal')) {
+      playChatFlip(prev.mode, activeMode, barRef.current, sessionId);
     } else {
       cancelChatFlip(barRef.current, sessionId);
     }
@@ -113,80 +68,40 @@ function CodinputBarView(
     return () => cancelChatFlip(el, sessionId);
   }, [sessionId]);
 
-  const onDragZonePointerDown = useCallback(
-    (event: React.PointerEvent<HTMLDivElement>) => {
-      if (!allowFloat) return;
-      beginFloatDrag(event, { sessionId, barRoot: barRef.current, occurrence });
-    },
-    [allowFloat, sessionId, occurrence],
-  );
+  const onDragZonePointerDown = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
+    if (allowFloat) beginFloatDrag(event, { sessionId, barRoot: barRef.current, occurrence });
+  }, [allowFloat, sessionId, occurrence]);
 
-  // 底部状态栏（性能与用量 / composer.dock 第三方条目 / 上下文小圈）固定留在对话区底部原位，
-  // 不随普通 ↔ 悬浮 ↔ 侧栏模式切换移动或卸载重挂：避免窄浮窗/侧栏挤爆第三方长状态栏，
-  // 也避免切换形态时状态栏插件内部状态闪断重置。官方 hero 新会话态无状态栏。
   const floating = allowFloat && mode === 'float';
   const surface = sideCarried ? undefined : (
     <CodinputSurface
-      sessionId={sessionId}
-      state={state}
-      actions={inputActions}
-      useProjection={useProjection}
-      inputStandard={inputStandard}
-      placeholder={placeholder}
-      disabled={isDisabled}
-      blocked={isBlocked}
-      running={running}
-      steeringAvailable={steeringAvailable}
-      float={floating}
-      continueState={continueState}
-      occurrence={occurrence}
-      registerFileIntake={props.registerFileIntake}
+      sessionId={sessionId} state={state} actions={inputActions} useProjection={useProjection}
+      inputStandard={inputStandard} placeholder={placeholder} disabled={isDisabled} blocked={isBlocked}
+      running={running} steeringAvailable={steeringAvailable} float={floating} continueState={continueState}
+      occurrence={occurrence} registerFileIntake={props.registerFileIntake}
       onDragZonePointerDown={allowFloat ? onDragZonePointerDown : undefined}
     />
   );
+
   return (
     <div className="dci-bar-root" ref={barRef} data-mode={activeMode}>
-      {surface === undefined ? (
-        <CodinputBall sessionId={sessionId} />
-      ) : floating ? (
-        <FloatingShell occurrence={occurrence}>{surface}</FloatingShell>
-      ) : (
-        surface
-      )}
-      {variant !== 'hero' ? (
-        <StatsRowMemo
-          useProjection={useProjection}
-          sessionId={sessionId}
-          standard={inputStandard}
-        />
-      ) : null}
+      {surface === undefined ? <CodinputBall sessionId={sessionId} />
+        : floating ? <FloatingShell occurrence={occurrence}>{surface}</FloatingShell>
+        : surface}
+      {variant !== 'hero' ? <StatsRowMemo useProjection={useProjection} sessionId={sessionId} standard={inputStandard} /> : null}
       <FloatModeFeedback sessionId={sessionId} barRootRef={barRef} />
     </div>
   );
 }
 
-function CodinputBarLive(
-  props: BarProps & { useSession: SessionSelectorHook; useProjection: UseProjection },
-): JSX.Element {
-  const { running, steeringAvailable } = useSessionStatus(props.useSession);
-  const continueState = useContinueState({
-    retry: props.retry,
-    useProjection: props.useProjection,
-    useSession: props.useSession,
-  });
-  return (
-    <CodinputBarView
-      {...props}
-      running={running}
-      steeringAvailable={steeringAvailable}
-      continueState={continueState}
-    />
-  );
+function CodinputBarLive(props: BarProps & { useSession: SessionSelectorHook; useProjection: UseProjection }): JSX.Element {
+  const status = useSessionStatus(props.useSession);
+  const continueState = useContinueState({ retry: props.retry, useProjection: props.useProjection, useSession: props.useSession });
+  return <CodinputBarView {...props} {...status} continueState={continueState} />;
 }
 
 function CodinputBarSessionOnly(props: BarProps & { useSession: SessionSelectorHook }): JSX.Element {
-  const { running, steeringAvailable } = useSessionStatus(props.useSession);
-  return <CodinputBarView {...props} running={running} steeringAvailable={steeringAvailable} />;
+  return <CodinputBarView {...props} {...useSessionStatus(props.useSession)} />;
 }
 
 export function CodinputBar(props: BarProps): JSX.Element | null {
@@ -194,19 +109,10 @@ export function CodinputBar(props: BarProps): JSX.Element | null {
   if (typeof useSession === 'function' && typeof useProjection === 'function') {
     return <CodinputBarLive {...props} useSession={useSession} useProjection={useProjection} />;
   }
-  if (typeof useSession === 'function') {
-    return <CodinputBarSessionOnly {...props} useSession={useSession} />;
-  }
+  if (typeof useSession === 'function') return <CodinputBarSessionOnly {...props} useSession={useSession} />;
   return <CodinputBarView {...props} running={false} steeringAvailable={true} />;
 }
 
-/** 注册选项（遮蔽条目必须 priority -1：升序最低者渲染）。 */
-export function barRegistration(): { options: SlotRegisterOptions } {
-  return {
-    options: {
-      name: 'conversation.composer.bar',
-      priority: -1,
-      registrant: 'dsh-codinput',
-    },
-  };
-}
+export const barRegistration = (): { options: SlotRegisterOptions } => ({
+  options: { name: 'conversation.composer.bar', priority: -1, registrant: PLUGIN_ID },
+});

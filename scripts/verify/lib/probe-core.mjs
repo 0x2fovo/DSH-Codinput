@@ -1,305 +1,246 @@
-/**
- * Probe driver + geometry assertions for the DSH-Codinput runtime probe.
- * Browser-side snippets are plain single-quoted strings (no template literals).
- */
+/** Probe driver, browser-side window.__dci helpers, and geometry assertions. */
 import { join } from 'node:path'
-import { HELPERS } from './page-helpers.mjs'
 
 export const TIMEOUTS = { shell: 30000, menu: 6000, popup: 6000, switch: 6000 }
-export const sleep = ms => new Promise(r => setTimeout(r, ms))
-export const round = n => Math.round(n * 10) / 10
-export const safe = value => {
-  try { return JSON.parse(JSON.stringify(value)) } catch { return String(value) }
-}
+export const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+export const round = (n) => Math.round(n * 10) / 10
+export const safe = (v) => { try { return JSON.parse(JSON.stringify(v)) } catch { return String(v) } }
 
-export class Probe {
-  constructor(page, outDir) {
-    this.page = page
-    this.outDir = outDir
-    this.url = ''
-    this.results = []
-    this.consoleErrors = []
-    this.shots = []
+export const HELPERS = `window.__dci = (() => {
+  if (window.__dci) return window.__dci
+  const rect = (el) => el && (({ left: l, top: t, right: r, bottom: b, width: w, height: h }) => ({ l, t, r, b, w, h }))(el.getBoundingClientRect())
+  const overlapping = (a, b) => a && b && Math.min(a.r, b.r) - Math.max(a.l, b.l) > 1 && Math.min(a.b, b.b) - Math.max(a.t, b.t) > 1
+  const relation = (m, c) => !m || !c ? "none" : overlapping(m, c) ? "overlap"
+    : m.b <= c.t + 1 ? "top" : m.t >= c.b - 1 ? "bottom" : m.r <= c.l + 1 ? "left" : m.l >= c.r - 1 ? "right" : "unknown"
+  const gap = (m, c, s) => !m || !c ? null
+    : s === "top" ? c.t - m.b : s === "bottom" ? m.t - c.b : s === "left" ? c.l - m.r : s === "right" ? m.l - c.r : null
+  const findInEditor = (scope, inner) =>
+    document.querySelector(scope ? scope + " .dci-cm-host" : ".dci-cm-host")?.shadowRoot?.querySelector(inner) || document.querySelector(scope ? scope + " " + inner : inner)
+  const pt = (el, x = 1e9, y = 1e9) => el && ((r) => ({ x: r.left + Math.min(r.width / 2, x), y: r.top + Math.min(r.height / 2, y) }))(el.getBoundingClientRect())
+  const countCmEditors = () => [...document.querySelectorAll(".dci-cm-host")]
+    .reduce((n, h) => n + (h.shadowRoot?.querySelectorAll(".cm-editor").length || 0), document.querySelectorAll(".cm-editor").length)
+  const editorText = () => {
+    const r = findInEditor(".dci-surface", ".cm-content")
+    return r ? (r.innerText || "").replace(r.querySelector(".cm-placeholder")?.textContent || "", "").trim() : null
   }
-
-  record(id, name, pass, detail) {
-    const entry = { id, name, pass: pass === true, detail: safe(detail === undefined ? '' : detail) }
-    this.results.push(entry)
-    console.log('[' + (entry.pass ? 'PASS' : 'FAIL') + '] ' + id + ' ' + name + (detail === undefined || detail === '' ? '' : ' :: ' + JSON.stringify(safe(detail)).slice(0, 900)))
-    return entry
+  const sessionId = () => { try { return JSON.parse(localStorage["dsh.sessions.current"] || "{}").sessionId } catch {} }
+  const hostDraft = () => { try { const s = sessionId(); return s ? JSON.parse(localStorage["dsh.conversation." + s] || "{}").draft.text : null } catch { return null } }
+  const findPane = (s) => {
+    let p = null
+    for (let el = s?.parentElement; el && el !== document.body; el = el.parentElement)
+      if (/pane|panel/i.test(String(el.className || "")) && (rect(el)?.w || 0) > 300) p = el
+    return p
   }
-
-  async check(id, name, fn) {
-    try { return this.record(id, name, true, await fn()) }
-    catch (error) { return this.record(id, name, false, { error: error instanceof Error ? error.message : String(error) }) }
-  }
-
-  assert(condition, message, detail) {
-    if (!condition) throw new Error(message + (detail === undefined ? '' : ' :: ' + JSON.stringify(safe(detail)).slice(0, 1200)))
-    return detail
-  }
-
-  ev(expr) { return this.page.eval(expr) }
-  helpers() { return this.page.eval(HELPERS) }
-
-  async dismissDialogs() {
-    for (let i = 0; i < 4; i++) {
-      const found = await this.ev('(function () { var dlg = document.querySelector("[role=dialog]"); if (!dlg) return false; var buttons = Array.prototype.slice.call(dlg.querySelectorAll("button")); var close = buttons.find(function (b) { return !(b.innerText || "").trim() }) || buttons.find(function (b) { return /继续|稍后|关闭/.test(b.innerText || "") }) || buttons[0]; if (close) close.click(); return true })()')
-      if (!found) return
-      await sleep(450)
+  const base = () => {
+    const s = document.querySelector(".dci-surface"), a = document.querySelector(".dci-overlay-anchor")
+    return {
+      surface: rect(s), card: rect(document.querySelector(".dci-card")), pane: rect(findPane(s)),
+      side: s?.getAttribute("data-side") ?? null, float: s?.getAttribute("data-float") ?? null, inSidebar: !!s?.closest("[data-sidebar-right-tab]"),
+      adaptive: a ? a.hasAttribute("data-adaptive") : null, overlayMode: a?.getAttribute("data-mode") ?? null,
+      placement: a?.getAttribute("data-placement") ?? null, anchorStyle: a?.getAttribute("style") ?? null, anchor: rect(a),
+      errs: window.__dshCodinputErrs ? window.__dshCodinputErrs.length : -1, shell: window.__dshCodinputShell || null, vm: { w: innerWidth, h: innerHeight },
     }
   }
-
-  async waitReady(label) {
-    await this.page.waitFor('window.__dshCodinputShell && window.__dshCodinputShell.apply === "done" && !!document.querySelector(".dci-surface")', v => v === true, { label: label || 'page ready', timeoutMs: TIMEOUTS.shell })
-    await this.helpers()
-    await sleep(600)
-    await this.dismissDialogs()
-    await this.helpers()
+  const menuInfo = () => {
+    const m = document.querySelector("[data-trigger-menu]"), mr = rect(m), info = base(), rel = relation(mr, info.card)
+    const hit = m && mr ? document.elementFromPoint((mr.l + mr.r) / 2, (mr.t + mr.b) / 2) : null
+    return Object.assign(info, {
+      menu: mr, items: m ? m.querySelectorAll("[role=option]").length : 0, inAnchor: !!m?.closest(".dci-overlay-anchor"),
+      relation: rel, gap: mr ? gap(mr, info.card, rel) : null, hitInside: m && mr ? !!hit && m.contains(hit) : null,
+    })
   }
-
-  /** Wait until the editor DOM and the official host draft agree (post-reload restore settled). */
-  async waitDraftSettled(timeoutMs) {
-    try {
-      await this.page.waitFor('(function () { return { text: window.__dci.editorText(), host: window.__dci.hostDraft() } })()', v => v && v.text === v.host, { label: 'draft settled', timeoutMs: timeoutMs || 5000, interval: 120 })
-      return true
-    } catch (e) { void e; return false }
+  const popupInfo = () => {
+    const a = document.querySelector(".dci-overlay-anchor"), info = base()
+    if (!a) return Object.assign({ found: false }, info)
+    const kids = [...a.children]
+    const el = kids.find((k) => { const cs = getComputedStyle(k); return cs.position === "absolute" && cs.bottom !== "auto" && cs.left === "0px" && cs.right === "0px" })
+    if (!el) return Object.assign({ found: false, kids: kids.map((k) => ({ cls: String(k.className).slice(0, 80), rect: rect(k) })) }, info)
+    const er = rect(el), rel = relation(er, info.card)
+    return Object.assign({
+      found: true, rect: er, cls: String(el.className).slice(0, 120), aria: el.getAttribute("aria-label"),
+      listboxAria: el.querySelector("[role=listbox], [role=dialog]")?.getAttribute("aria-label") ?? null, relation: rel, gap: gap(er, info.card, rel),
+    }, info)
   }
+  return (window.__dci = { rect, overlapping, relation, gap, findInEditor, pt, countCmEditors, editorText, sessionId, hostDraft, sidebarInfo: base, menuInfo, popupInfo })
+})()`
 
-  async reload(label) {
-    await this.page.navigate(this.url)
-    await this.waitReady(label || 'reload')
-    await this.waitDraftSettled(5000)
+export class Probe {
+  constructor(page, outDir) { Object.assign(this, { page, outDir, url: '', results: [], consoleErrors: [], shots: [] }) }
+  record(id, name, pass, detail) {
+    const entry = { id, name, pass: pass === true, detail: safe(detail ?? '') }
+    this.results.push(entry)
+    const tail = detail === undefined || detail === '' ? '' : ` :: ${JSON.stringify(entry.detail).slice(0, 900)}`
+    console.log(`[${entry.pass ? 'PASS' : 'FAIL'}] ${id} ${name}${tail}`)
+    return entry
   }
-
-  async setPrefs(partial, opts) {
-    const options = opts || {}
-    const patch = JSON.stringify(partial)
-    await this.ev('(function () { var p = JSON.parse(localStorage["dsh-codinput.prefs.v3"] || "{}"); Object.assign(p, ' + patch + '); localStorage["dsh-codinput.prefs.v3"] = JSON.stringify(p) })()')
-    if (options.reload !== false) await this.reload(options.label || 'set prefs')
+  async check(id, name, fn) {
+    try { return this.record(id, name, true, await fn()) }
+    catch (err) { return this.record(id, name, false, { error: err instanceof Error ? err.message : String(err) }) }
   }
-
+  assert(cond, message, detail) {
+    if (!cond) throw new Error(message + (detail === undefined ? '' : ` :: ${JSON.stringify(safe(detail)).slice(0, 1200)}`))
+    return detail
+  }
+  ev(expr) { return this.page.eval(expr) }
+  dci(call) { return this.ev(`window.__dci.${call}`) }
+  has(sel) { return this.ev(`!!document.querySelector(${JSON.stringify(sel)})`) }
+  helpers() { return this.page.eval(HELPERS) }
+  wait(expr, pred, label, timeoutMs, interval = 100) { return this.page.waitFor(expr, pred, { label, timeoutMs, interval }) }
+  waitTrue(expr, label, timeoutMs) { return this.wait(expr, (v) => v === true, label, timeoutMs) }
+  mouse(type, x, y, extra = {}) { return this.page.send('Input.dispatchMouseEvent', { type, x, y, ...extra }) }
+  async settle(ms) { await this.helpers(); await sleep(ms) }
+  async dismissDialogs() {
+    const expr = `(() => { const d = document.querySelector("[role=dialog]"); if (!d) return false;
+      const bs = [...d.querySelectorAll("button")];
+      (bs.find((b) => !(b.innerText || "").trim()) || bs.find((b) => /继续|稍后|关闭/.test(b.innerText || "")) || bs[0])?.click(); return true })()`
+    for (let i = 0; i < 4 && (await this.ev(expr)); i++) await sleep(450)
+  }
+  async waitReady(label = 'page ready') {
+    await this.waitTrue('window.__dshCodinputShell?.apply === "done" && !!document.querySelector(".dci-surface")', label, TIMEOUTS.shell)
+    await this.settle(600); await this.dismissDialogs(); await this.helpers()
+  }
+  async waitDraftSettled(timeoutMs = 5000) {
+    try { await this.wait('({ text: window.__dci.editorText(), host: window.__dci.hostDraft() })', (v) => v && v.text === v.host, 'draft settled', timeoutMs, 120); return true }
+    catch { return false }
+  }
+  async reload(label = 'reload') { await this.page.navigate(this.url); await this.waitReady(label); await this.waitDraftSettled(5000) }
+  async setPrefs(partial, { reload = true, label = 'set prefs' } = {}) {
+    await this.ev(`localStorage["dsh-codinput.prefs.v3"] = JSON.stringify(Object.assign(JSON.parse(localStorage["dsh-codinput.prefs.v3"] || "{}"), ${JSON.stringify(partial)}))`)
+    if (reload) await this.reload(label)
+  }
   async resetEnvironment() {
-    const sid = await this.ev('(function () { return window.__dci.sessionId() })()')
-    await this.ev('(function () { localStorage.removeItem("dsh.sidebar-right.v1." + ' + JSON.stringify(sid) + '); localStorage["dsh-codinput.prefs.v3"] = JSON.stringify({ mode: "normal" }) })()')
+    const sid = await this.dci('sessionId()')
+    await this.ev(`localStorage.removeItem("dsh.sidebar-right.v1." + ${JSON.stringify(sid)})`)
+    await this.ev('localStorage["dsh-codinput.prefs.v3"] = JSON.stringify({ mode: "normal" })')
     await this.reload('clean normal baseline')
   }
-
-  async editorScope() {
-    const side = await this.ev('(function () { return !!document.querySelector(".dci-surface[data-side] .dci-cm-host") })()')
-    return side ? '[data-sidebar-right-tab]' : '.dci-surface'
-  }
-
+  async editorScope() { return (await this.has('.dci-surface[data-side] .dci-cm-host')) ? '[data-sidebar-right-tab]' : '.dci-surface' }
   async focusEditor(scope) {
-    const point = await this.ev('(function () { var scope = ' + JSON.stringify(scope) + '; var base = scope.replace(/\\s*\\.cm-content$/, ""); var el = (window.__dci && window.__dci.findInEditor(base, ".cm-content")) || document.querySelector(scope); if (!el) return null; var r = el.getBoundingClientRect(); return { x: r.left + Math.min(30, r.width / 2), y: r.top + Math.min(12, r.height / 2) } })()')
-    if (!point) throw new Error('editor not found: ' + scope)
-    await this.page.click(point.x, point.y)
-    await sleep(140)
+    const s = JSON.stringify(scope)
+    const pt = await this.ev(`window.__dci?.pt(window.__dci.findInEditor(${s}.replace(/\\s*\\.cm-content$/, ""), ".cm-content") || document.querySelector(${s}), 30, 12)`)
+    if (!pt) throw new Error(`editor not found: ${scope}`)
+    await this.page.click(pt.x, pt.y); await sleep(140)
   }
-
-  async press(key, code, vk, modifiers) {
-    const base = { key, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk, modifiers: modifiers || 0 }
-    await this.page.send('Input.dispatchKeyEvent', Object.assign({ type: 'rawKeyDown' }, base))
-    await this.page.send('Input.dispatchKeyEvent', Object.assign({ type: 'keyUp' }, base))
+  async press(key, code, vk, modifiers = 0) {
+    const base = { key, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk, modifiers }
+    await this.page.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...base })
+    await this.page.send('Input.dispatchKeyEvent', { type: 'keyUp', ...base })
   }
-
-  async typeIntoEditor(text, opts) {
-    const options = opts || {}
+  async typeIntoEditor(text, { clear = true } = {}) {
     const scope = await this.editorScope()
     for (let attempt = 0; attempt < 2; attempt++) {
       await this.focusEditor(scope)
-      if (options.clear !== false) await this.press('a', 'KeyA', 65, 2)
-      if (text === '') {
-        await this.press('Backspace', 'Backspace', 8, 0)
-      } else {
-        await this.page.insertText(text)
-      }
+      if (clear) await this.press('a', 'KeyA', 65, 2)
+      await (text === '' ? this.press('Backspace', 'Backspace', 8, 0) : this.page.insertText(text))
       await sleep(200)
-      const got = await this.ev('(function () { return window.__dci.editorText() })()')
-      if (got !== null && (text === '' ? got === '' : got.indexOf(text) >= 0)) return got
-      if (attempt === 1) throw new Error('typing failed: wanted ' + JSON.stringify(text) + ' got ' + JSON.stringify(got))
+      const got = await this.dci('editorText()')
+      if (got !== null && (text === '' ? got === '' : got.includes(text))) return got
+      if (attempt === 1) throw new Error(`typing failed: wanted ${JSON.stringify(text)} got ${JSON.stringify(got)}`)
     }
     return null
   }
-
   async clearDraft() {
-    await this.typeIntoEditor('')
-    await sleep(350)
-    const text = await this.ev('(function () { return window.__dci.editorText() })()')
-    this.assert(text === '', 'draft not cleared', { text: text })
-    return text
+    await this.typeIntoEditor(''); await sleep(350)
+    const text = await this.dci('editorText()')
+    this.assert(text === '', 'draft not cleared', { text }); return text
   }
-
-  /** Type a slash and wait for the official trigger menu; retries once for first-mount flake. */
   async typeSlash() {
-    const tryOnce = async () => {
-      await this.typeIntoEditor('/', { clear: true })
-      return this.page.waitFor('(function () { return window.__dci.menuInfo() })()', info => info && info.menu && info.menu.h > 0, { label: 'slash menu', timeoutMs: TIMEOUTS.menu, interval: 100 })
-    }
-    try {
-      return await tryOnce()
-    } catch (first) {
-      await sleep(500)
-      try { return await tryOnce() } catch (second) { void second; throw first }
-    }
+    const once = async () => { await this.typeIntoEditor('/', { clear: true }); return this.wait('window.__dci.menuInfo()', (i) => i?.menu?.h > 0, 'slash menu', TIMEOUTS.menu) }
+    try { return await once() }
+    catch (first) { await sleep(500); try { return await once() } catch { throw first } }
   }
-
   async pickMenuRow(pattern) {
-    const picked = await this.ev('(function () { var rows = Array.prototype.slice.call(document.querySelectorAll("[data-trigger-menu] [role=option]")); var re = new RegExp(' + JSON.stringify(pattern) + ', "i"); var target = rows.find(function (el) { return re.test(el.innerText || "") }); if (!target) return { ok: false, rows: rows.slice(0, 8).map(function (el) { return (el.innerText || "").trim().slice(0, 60) }) }; target.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true })); return { ok: true, text: (target.innerText || "").trim().slice(0, 80) } })()')
-    if (!picked.ok) throw new Error('menu row not found for ' + pattern + ' :: ' + JSON.stringify(picked.rows))
+    const picked = await this.ev(`(() => {
+      const rows = [...document.querySelectorAll("[data-trigger-menu] [role=option]")], t = rows.find((el) => new RegExp(${JSON.stringify(pattern)}, "i").test(el.innerText || ""))
+      if (!t) return { ok: false, rows: rows.slice(0, 8).map((el) => (el.innerText || "").trim().slice(0, 60)) }
+      t.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))
+      return { ok: true, text: (t.innerText || "").trim().slice(0, 80) }
+    })()`)
+    if (!picked.ok) throw new Error(`menu row not found for ${pattern} :: ${JSON.stringify(picked.rows)}`)
     return picked
   }
-
   async openModelPopup() {
     await this.typeIntoEditor('/model', { clear: true })
-    const menu = await this.page.waitFor('(function () { return window.__dci.menuInfo() })()', info => info && info.menu && info.menu.h > 0, { label: '/model menu', timeoutMs: TIMEOUTS.menu, interval: 100 })
+    const menu = await this.wait('window.__dci.menuInfo()', (i) => i?.menu?.h > 0, '/model menu', TIMEOUTS.menu)
     this.assert(menu.items > 0, 'no /model candidates', menu)
     const picked = await this.pickMenuRow('模型|/model|model')
-    const popup = await this.page.waitFor('(function () { return window.__dci.popupInfo() })()', info => info && info.found === true && info.rect && info.rect.h > 0, { label: '/model popup', timeoutMs: TIMEOUTS.popup, interval: 100 })
+    const popup = await this.wait('window.__dci.popupInfo()', (i) => i?.found === true && i.rect?.h > 0, '/model popup', TIMEOUTS.popup)
     return { menu, picked, popup }
   }
-
-  async closeOverlays() {
-    await this.press('Escape', 'Escape', 27, 0)
-    await sleep(250)
-  }
-
+  async closeOverlays() { await this.press('Escape', 'Escape', 27, 0); await sleep(250) }
   async openSidebarGuide() {
-    const alreadyOpen = await this.ev('(function () { return !!document.querySelector("[data-sidebar-right-guide-entry=codinput]") })()')
-    if (!alreadyOpen) {
-      await this.page.click(500, 300)
-      await this.press('B', 'KeyB', 66, 10)
-      await sleep(800)
-    }
-    let hasEntry = await this.ev('(function () { return !!document.querySelector("[data-sidebar-right-guide-entry=codinput]") })()')
-    if (!hasEntry) {
-      await this.ev('(function () { var b = document.querySelector("[aria-label=新标签页]"); if (b) b.click() })()')
-      await sleep(900)
-      hasEntry = await this.ev('(function () { return !!document.querySelector("[data-sidebar-right-guide-entry=codinput]") })()')
-    }
-    await this.page.waitFor('(function () { return !!document.querySelector("[data-sidebar-right-guide-entry=codinput]") })()', v => v === true, { label: 'sidebar guide', timeoutMs: 9000 })
-    await this.ev('(function () { document.querySelector("[data-sidebar-right-guide-entry=codinput]").click() })()')
-    await this.page.waitFor('(function () { var s = document.querySelector(".dci-surface"); return !!s && s.getAttribute("data-side") === "true" && !!s.closest("[data-sidebar-right-tab]") })()', v => v === true, { label: 'side form', timeoutMs: TIMEOUTS.switch })
-    await this.helpers()
-    await sleep(500)
-    return this.ev('(function () { return window.__dci.sidebarInfo() })()')
+    const sel = '[data-sidebar-right-guide-entry=codinput]'
+    if (!(await this.has(sel))) { await this.page.click(500, 300); await this.press('B', 'KeyB', 66, 10); await sleep(800) }
+    if (!(await this.has(sel))) { await this.ev('document.querySelector("[aria-label=新标签页]")?.click()'); await sleep(900) }
+    await this.waitTrue(`!!document.querySelector("${sel}")`, 'sidebar guide', 9000)
+    await this.ev(`document.querySelector("${sel}").click()`)
+    await this.waitTrue('(() => { const s = document.querySelector(".dci-surface"); return s?.getAttribute("data-side") === "true" && !!s.closest("[data-sidebar-right-tab]") })()', 'side form', TIMEOUTS.switch)
+    await this.settle(500)
+    return this.dci('sidebarInfo()')
   }
-
   async closeSidebarTab() {
-    const clicked = await this.ev('(function () { var btn = document.querySelector("[data-dockkit-tab-close]"); if (!btn) return false; btn.click(); return true })()')
-    if (!clicked) throw new Error('no sidebar tab close button')
-    await this.page.waitFor('(function () { var s = document.querySelector(".dci-surface"); if (!s || s.getAttribute("data-side") === "true") return false; var n = document.querySelectorAll(".cm-editor").length; var hs = document.querySelectorAll(".dci-cm-host"); for (var i = 0; i < hs.length; i++) if (hs[i].shadowRoot) n += hs[i].shadowRoot.querySelectorAll(".cm-editor").length; return n === 1 })()', v => v === true, { label: 'side tab closed', timeoutMs: TIMEOUTS.switch })
-    await this.helpers()
-    await sleep(400)
-    return this.ev('(function () { return window.__dci.sidebarInfo() })()')
+    if (!(await this.ev('(() => { const b = document.querySelector("[data-dockkit-tab-close]"); b?.click(); return !!b })()'))) throw new Error('no sidebar tab close button')
+    await this.waitTrue('(() => { const s = document.querySelector(".dci-surface"); return !!s && s.getAttribute("data-side") !== "true" && window.__dci?.countCmEditors() === 1 })()', 'side tab closed', TIMEOUTS.switch)
+    await this.settle(400)
+    return this.dci('sidebarInfo()')
   }
-
-  async setFloat(x, y, label) {
-    await this.setPrefs({ mode: 'float', floatX: x, floatY: y }, { label: label || 'float ' + x + ',' + y })
-    const info = await this.ev('(function () { return window.__dci.sidebarInfo() })()')
-    this.assert(info.float === 'true', 'float form not mounted', info)
-    return info
+  async setFloat(x, y, label = `float ${x},${y}`) {
+    await this.setPrefs({ mode: 'float', floatX: x, floatY: y }, { label })
+    const info = await this.dci('sidebarInfo()')
+    return this.assert(info.float === 'true', 'float form not mounted', info)
   }
-
   async drag(selector, toX, toY) {
-    const from = await this.ev('(function () { var el = document.querySelector(' + JSON.stringify(selector) + '); if (!el) return null; var r = el.getBoundingClientRect(); return { x: r.left + Math.min(r.width / 2, 60), y: r.top + r.height / 2 } })()')
-    if (!from) throw new Error('drag source not found: ' + selector)
-    await this.page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: from.x, y: from.y })
-    const startedAt = Date.now()
-    await this.page.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: from.x, y: from.y, button: 'left', buttons: 1, clickCount: 1 })
+    const from = await this.ev(`window.__dci?.pt(document.querySelector(${JSON.stringify(selector)}), 60)`)
+    if (!from) throw new Error(`drag source not found: ${selector}`)
+    await this.mouse('mouseMoved', from.x, from.y)
+    const startedAt = Date.now(), btn = { button: 'left', buttons: 1, clickCount: 1 }
+    await this.mouse('mousePressed', from.x, from.y, btn)
     for (let i = 1; i <= 6; i++) {
-      const x = from.x + ((toX - from.x) * i) / 6
-      const y = from.y + ((toY - from.y) * i) / 6
-      await this.page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'left', buttons: 1 })
+      await this.mouse('mouseMoved', from.x + ((toX - from.x) * i) / 6, from.y + ((toY - from.y) * i) / 6, { button: 'left', buttons: 1 })
       await sleep(30)
     }
-    await this.page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: toX, y: toY, button: 'left', buttons: 0, clickCount: 1 })
+    await this.mouse('mouseReleased', toX, toY, { button: 'left', buttons: 0, clickCount: 1 })
     await sleep(500)
-    return { startedAt: startedAt, from: from }
+    return { startedAt, from }
   }
-
   async shot(name) {
-    const path = join(this.outDir, name + '.png')
-    try { await this.page.screenshot(path); this.shots.push(path) } catch (e) { void e }
+    const path = join(this.outDir, `${name}.png`)
+    try { await this.page.screenshot(path); this.shots.push(path) } catch { /* ignore */ }
     return path
   }
 }
 
-export function assertMenu(probe, info, exp, label) {
-  const problems = []
-  const vw = info.vm.w
-  const vh = info.vm.h
-  const minHeight = exp.minHeight === undefined ? 60 : exp.minHeight
-  if (!info.menu) problems.push('menu element missing')
+const roundRect = (r) => (r ? { l: round(r.l), t: round(r.t), w: round(r.w), h: round(r.h) } : null)
+
+function assertOverlay(kind, info, exp, label) {
+  const problems = [], r = kind === 'menu' ? info.menu : info.found ? info.rect : null, isMenu = kind === 'menu'
+  if (!r) problems.push(isMenu ? 'menu element missing' : `popup not found, kids=${JSON.stringify(info.kids || [])}`)
   else {
-    const m = info.menu
-    if (m.h < minHeight) problems.push('menu height ' + round(m.h) + ' < ' + minHeight)
-    if (m.w < 120) problems.push('menu width ' + round(m.w) + ' < 120')
-    if (m.l < -0.5 || m.t < -0.5 || m.r > vw + 0.5 || m.b > vh + 0.5) problems.push('menu not fully inside viewport')
-    if (info.relation === 'overlap') problems.push('menu overlaps card')
-    if (exp.relation && info.relation !== exp.relation) problems.push('relation ' + info.relation + ' != ' + exp.relation)
-    if (exp.relationIn && exp.relationIn.indexOf(info.relation) < 0) problems.push('relation ' + info.relation + ' not in ' + JSON.stringify(exp.relationIn))
-    if (info.gap !== null && Math.abs(info.gap - 4) > 2.5) problems.push('gap ' + round(info.gap) + ' != 4')
-    if (exp.widthEqualsCard && Math.abs(m.w - info.card.w) > 1.5) problems.push('menu width ' + round(m.w) + ' != card width ' + round(info.card.w))
-    if (exp.maxRight !== undefined && m.r > exp.maxRight + 2) problems.push('menu right ' + round(m.r) + ' > ' + round(exp.maxRight))
-    if (exp.expectedPlacement && info.placement !== exp.expectedPlacement) problems.push('data-placement ' + info.placement + ' != ' + exp.expectedPlacement)
-    if (exp.adaptive === true) {
-      if (info.adaptive !== true) problems.push('anchor missing data-adaptive')
-      if (info.overlayMode !== 'dd') problems.push('anchor data-mode ' + info.overlayMode + ' != dd')
-      if (!info.placement) problems.push('anchor data-placement missing')
-      if (!info.anchorStyle || info.anchorStyle.indexOf('--dci-overlay-maxh') < 0) problems.push('anchor style missing --dci-overlay-maxh')
-    }
-    if (exp.adaptive === false && info.adaptive === true) problems.push('normal form unexpectedly adaptive')
+    const minH = isMenu ? (exp.minHeight ?? 60) : 20, minW = isMenu ? 120 : 80
+    for (const [cond, msg] of [
+      [r.h < minH, `${kind} height ${round(r.h)} < ${minH}`], [r.w < minW, `${kind} width ${round(r.w)} < ${minW}`],
+      [r.l < -0.5 || r.t < -0.5 || r.r > info.vm.w + 0.5 || r.b > info.vm.h + 0.5, `${kind} not inside viewport`],
+      [info.relation === 'overlap', `${kind} overlaps card`],
+      [exp.relation && info.relation !== exp.relation, `relation ${info.relation} != ${exp.relation}`],
+      [exp.relationIn && !exp.relationIn.includes(info.relation), `${kind} relation ${info.relation} not in ${JSON.stringify(exp.relationIn)}`],
+      [exp.maxRight !== undefined && r.r > exp.maxRight + 2, `${kind} right ${round(r.r)} > ${round(exp.maxRight)}`],
+      [exp.adaptive === true && info.adaptive !== true, 'anchor missing data-adaptive'],
+      [exp.adaptive === true && info.overlayMode !== 'dd', `anchor data-mode ${info.overlayMode} != dd`],
+      [exp.adaptive === true && !info.placement, 'anchor data-placement missing'],
+      [isMenu && exp.adaptive === true && !info.anchorStyle?.includes('--dci-overlay-maxh'), 'missing --dci-overlay-maxh'],
+      [isMenu && info.gap !== null && Math.abs(info.gap - 4) > 2.5, `gap ${round(info.gap)} != 4`],
+      [isMenu && exp.widthEqualsCard && Math.abs(r.w - info.card.w) > 1.5, `menu width ${round(r.w)} != card width ${round(info.card.w)}`],
+      [isMenu && exp.expectedPlacement && info.placement !== exp.expectedPlacement, `data-placement ${info.placement} != ${exp.expectedPlacement}`],
+      [isMenu && exp.adaptive === false && info.adaptive === true, 'normal form unexpectedly adaptive'],
+    ]) if (cond) problems.push(msg)
   }
-  if (exp.expectItems !== false && !(info.items > 0)) problems.push('menu has no [role=option] rows')
-  if (problems.length > 0) {
-    throw new Error(label + ': ' + problems.join('; ') + ' :: ' + JSON.stringify(safe({
-      menu: info.menu, card: info.card, pane: info.pane, relation: info.relation, gap: info.gap,
-      items: info.items, adaptive: info.adaptive, overlayMode: info.overlayMode, placement: info.placement,
-      anchorStyle: info.anchorStyle, vw: vw, vh: vh,
-    })))
-  }
-  return {
-    menu: { l: round(info.menu.l), t: round(info.menu.t), w: round(info.menu.w), h: round(info.menu.h) },
-    card: info.card ? { l: round(info.card.l), t: round(info.card.t), w: round(info.card.w), h: round(info.card.h) } : null,
-    pane: info.pane ? { l: round(info.pane.l), t: round(info.pane.t), w: round(info.pane.w) } : null,
-    relation: info.relation,
-    gap: info.gap === null ? null : round(info.gap),
-    items: info.items,
-    dataMode: info.overlayMode,
-    dataPlacement: info.placement,
-    anchorStyle: info.anchorStyle,
-    viewport: info.vm,
-  }
+  if (isMenu && exp.expectItems !== false && !(info.items > 0)) problems.push('menu has no [role=option] rows')
+  if (problems.length) throw new Error(`${label}: ${problems.join('; ')} :: ${JSON.stringify(safe(info))}`)
+  const common = { relation: info.relation, gap: info.gap === null ? null : round(info.gap), dataMode: info.overlayMode, dataPlacement: info.placement, viewport: info.vm }
+  return isMenu
+    ? { menu: roundRect(r), card: roundRect(info.card), pane: info.pane ? { l: round(info.pane.l), t: round(info.pane.t), w: round(info.pane.w) } : null, items: info.items, anchorStyle: info.anchorStyle, ...common }
+    : { rect: roundRect(r), aria: info.aria, ...common }
 }
 
-export function assertPopup(probe, info, label, exp) {
-  const expectations = exp || {}
-  const problems = []
-  if (!info.found) {
-    problems.push('popup entry not found in overlay slot, kids=' + JSON.stringify(info.kids || []))
-  } else {
-    const r = info.rect
-    if (r.h < 20) problems.push('popup height ' + round(r.h))
-    if (r.w < 80) problems.push('popup width ' + round(r.w))
-    if (r.l < -0.5 || r.t < -0.5 || r.r > info.vm.w + 0.5 || r.b > info.vm.h + 0.5) problems.push('popup not fully inside viewport')
-    if (info.relation === 'overlap') problems.push('popup overlaps card')
-    if (expectations.maxRight !== undefined && r.r > expectations.maxRight + 2) problems.push('popup right ' + round(r.r) + ' > ' + round(expectations.maxRight))
-    if (expectations.relationIn && expectations.relationIn.indexOf(info.relation) < 0) problems.push('popup relation ' + info.relation + ' not in ' + JSON.stringify(expectations.relationIn))
-    if (expectations.adaptive === true) {
-      if (info.adaptive !== true) problems.push('anchor missing data-adaptive')
-      if (info.overlayMode !== 'dd') problems.push('anchor data-mode ' + info.overlayMode + ' != dd')
-      if (!info.placement) problems.push('anchor data-placement missing')
-    }
-  }
-  if (problems.length > 0) throw new Error(label + ': ' + problems.join('; ') + ' :: ' + JSON.stringify(safe(info)))
-  return {
-    rect: { l: round(info.rect.l), t: round(info.rect.t), w: round(info.rect.w), h: round(info.rect.h) },
-    relation: info.relation,
-    gap: info.gap === null ? null : round(info.gap),
-    aria: info.aria,
-    dataMode: info.overlayMode,
-    dataPlacement: info.placement,
-    viewport: info.vm,
-  }
-}
+export const assertMenu = (_p, info, exp, label) => assertOverlay('menu', info, exp, label)
+export const assertPopup = (_p, info, label, exp = {}) => assertOverlay('popup', info, exp, label)

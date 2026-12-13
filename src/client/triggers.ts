@@ -1,18 +1,18 @@
-/** 触发管线对接：track 上报、键盘仲裁（仅菜单打开时路由）、指令按钮的程序化唤起。 */
-
-import type { ComposerKeyboard, InputState, InputTriggerController, MenuState, TriggerHit } from './host-types';
+/** 触发管线对接：track 上报、菜单键盘仲裁与指令按钮程序化唤起。 */
+import type { ComposerKeyboard, InputState, InputTriggerController } from './host-types';
 import { diagDebug } from './diag';
 
-const TIER_PLAIN = Object.freeze({ tier: 'plain' } as const);
-const TIER_CLAIMED = Object.freeze({ tier: 'claimed' } as const);
-const TIER_FROZEN = Object.freeze({ tier: 'frozen' } as const);
+const TIERS = {
+  plain: Object.freeze({ tier: 'plain' } as const),
+  claimed: Object.freeze({ tier: 'claimed' } as const),
+  frozen: Object.freeze({ tier: 'frozen' } as const),
+};
+const ARBITRATE_KEYS: Readonly<Record<string, 'up' | 'down' | 'enter' | 'escape' | 'tab'>> = {
+  ArrowUp: 'up', ArrowDown: 'down', Enter: 'enter', Escape: 'escape', Tab: 'tab',
+};
 
-/** 由输入机 phase 派生触发可用档：plain 全活、claimed 抑 '/'、frozen 全停。 */
-export function triggerTier(phase: InputState['phase']): { readonly tier: 'plain' | 'claimed' | 'frozen' } {
-  if (phase === 'plain') return TIER_PLAIN;
-  if (phase === 'claimed') return TIER_CLAIMED;
-  return TIER_FROZEN;
-}
+export const triggerTier = (phase: InputState['phase']): { readonly tier: 'plain' | 'claimed' | 'frozen' } =>
+  phase === 'plain' ? TIERS.plain : phase === 'claimed' ? TIERS.claimed : TIERS.frozen;
 
 export function reportTrack(
   triggers: InputTriggerController | undefined,
@@ -21,14 +21,10 @@ export function reportTrack(
   state: InputState | undefined,
 ): void {
   if (!triggers || !state) return;
-  try {
-    triggers.track(draft, caret, triggerTier(state.phase), state.draftRev);
-  } catch (error) {
-    diagDebug('track failed', error);
-  }
+  try { triggers.track(draft, caret, triggerTier(state.phase), state.draftRev); }
+  catch (error) { diagDebug('track failed', error); }
 }
 
-/** 程序化唤起 '/' 候选菜单（工具行指令按钮；同官方 toggleCommandMenu 实现）。 */
 export function openCommandMenu(
   triggers: InputTriggerController | undefined,
   keyboard: ComposerKeyboard | undefined,
@@ -36,64 +32,32 @@ export function openCommandMenu(
 ): void {
   if (!triggers) return;
   try {
-    const snapshot = keyboard?.snapshot;
-    const draft = snapshot?.draft ?? '';
-    const draftRev = snapshot?.draftRev ?? 0;
-    const clampedCaret = Math.min(draft.length, Math.max(0, Number.isFinite(caret) ? Math.trunc(caret) : 0));
+    const draft = keyboard?.snapshot?.draft ?? '';
+    const draftRev = keyboard?.snapshot?.draftRev ?? 0;
+    const pos = Math.min(draft.length, Math.max(0, Number.isFinite(caret) ? Math.trunc(caret) : 0));
     keyboard?.dismissPopup();
-    const hit: TriggerHit = {
-      trigger: '/',
-      query: '',
-      quoted: false,
-      position: draft.slice(0, clampedCaret).trim() === '' ? 'leading' : 'inline',
-      span: { start: clampedCaret, end: clampedCaret, draftRev },
-    };
-    triggers.toggleSource('command', hit);
+    triggers.toggleSource('command', {
+      trigger: '/', query: '', quoted: false,
+      position: draft.slice(0, pos).trim() === '' ? 'leading' : 'inline',
+      span: { start: pos, end: pos, draftRev },
+    });
   } catch (error) {
     diagDebug('openCommandMenu failed', error);
   }
 }
 
-const ARBITRATE_KEYS: Record<string, 'up' | 'down' | 'enter' | 'escape' | 'tab'> = {
-  ArrowUp: 'up',
-  ArrowDown: 'down',
-  Enter: 'enter',
-  Escape: 'escape',
-  Tab: 'tab',
-};
-
-/**
- * 键盘仲裁：只在候选菜单实际打开时路由（工程事实 #4——菜单关闭时
- * arbitrate 对 Enter 也返回 consumed，会吞换行）。
- *
- * @returns true 表示事件已被菜单消费（调用方 preventDefault）。
- */
 export function arbitrateForMenu(
   triggers: InputTriggerController | undefined,
   event: KeyboardEvent,
   composing: boolean,
 ): boolean {
-  if (!triggers) return false;
-  if (event.ctrlKey || event.metaKey || event.altKey) return false;
+  if (!triggers || event.ctrlKey || event.metaKey || event.altKey) return false;
   const key = ARBITRATE_KEYS[event.key];
   if (!key) return false;
-  try {
-    const menu: MenuState = triggers.menu.getSnapshot();
-    if (!menu.open) return false;
-    const outcome = triggers.arbitrate(key, composing);
-    return outcome !== 'pass';
-  } catch (error) {
-    diagDebug('arbitrateForMenu failed', error);
-    return false;
-  }
+  try { return triggers.menu.getSnapshot().open && triggers.arbitrate(key, composing) !== 'pass'; }
+  catch (error) { diagDebug('arbitrateForMenu failed', error); return false; }
 }
 
-/** 空格裁决：真 = 输入机已应用 claim（调用方 preventDefault）。 */
 export function adjudicateSpace(triggers: InputTriggerController | undefined): boolean {
-  if (!triggers) return false;
-  try {
-    return triggers.onSpace();
-  } catch {
-    return false;
-  }
+  try { return triggers ? triggers.onSpace() : false; } catch { return false; }
 }

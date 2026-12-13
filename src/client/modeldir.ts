@@ -1,16 +1,8 @@
-/**
- * 模型目录：对齐官方 ui-model-selection 的服务形状——
- * `ctx.modelDirectories.directoryFor(sessionId)` 返回 per-session 目录，
- * `.store` 是 { current, groups, failures, status, error } 快照源，
- * `.select(selection)` 走 selectModel RPC 写入。
- * 注入方式见 `services.ts`（需连带声明其 static inject 链）。
- */
-
+/** 每会话模型目录读取（对齐官方 ui-model-selection 的 directoryFor）。 */
 import type { HostObservable, ModelCatalog, ModelSelection } from './host-types';
 import { stash } from './services';
 import { diagDebug } from './diag';
 
-/** per-session 目录快照（官方 ModelDirectory.store）。 */
 export interface DirectorySnapshot {
   current: ModelSelection | null;
   routable: boolean | null;
@@ -18,7 +10,6 @@ export interface DirectorySnapshot {
   failures: readonly { id: string; name: string; message: string }[];
   status: 'idle' | 'loading' | 'ready' | 'selecting' | 'error';
   error: string | null;
-  /** 官方 syncInputs 附带：当前强度折算成的显示名（0.2.x 座位触发器在模型无 reasoning 元数据时显示它）。 */
   retainedEffort?: string;
 }
 
@@ -28,14 +19,9 @@ export interface SessionDirectory {
   select(selection: ModelSelection): Promise<void>;
 }
 
-/** 取 per-session 目录（官方 directoryFor）；服务或会话缺席返回 null。 */
 export function getSessionDirectory(sessionId: string | undefined): SessionDirectory | null {
   const dir = stash.modelDirectories;
   if (!dir || typeof dir.directoryFor !== 'function' || !sessionId) return null;
-  try {
-    return dir.directoryFor<DirectorySnapshot>(sessionId) ?? null;
-  } catch (error) {
-    diagDebug('directoryFor failed', error);
-    return null;
-  }
+  try { return dir.directoryFor<DirectorySnapshot>(sessionId) ?? null; }
+  catch (error) { diagDebug('directoryFor failed', error); return null; }
 }

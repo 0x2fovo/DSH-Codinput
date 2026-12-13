@@ -1,18 +1,4 @@
-/**
- * 扩展渲染：代码块高亮（highlight.js 常用语言子集，全部打进单文件、离线可用）。
- *
- * 产出（经 基础渲染的 marked renderer 覆盖，再交给 DOMPurify 白名单）：
- *   <div class="dci-md-codeblock">
- *     <div class="dci-md-codebar"><span class="dci-md-codelang">js</span>
- *       <button class="dci-md-copy" …>…</button></div>
- *     <pre class="dci-md-pre"><code class="hljs language-js">…</code></pre>
- *   </div>
- * 输出只有 class 与文本（hljs 的 span 只带 class），DOMPurify 白名单无需新增
- * 标签；复制按钮的点击在 `activateCodeBlocks` 里用事件委托接（返回 cleanup）。
- *
- * `mermaid` 语言块不在本模块渲染，交给 `mermaid.ts` 的占位元素（异步渲染）。
- */
-
+/** 代码块高亮（highlight.js 常用语言子集 + 复制按钮事件委托；mermaid 转交 mermaid.ts）。 */
 import hljs from 'highlight.js/lib/core';
 import type { LanguageFn } from 'highlight.js';
 import bash from 'highlight.js/lib/languages/bash';
@@ -64,214 +50,83 @@ import xml from 'highlight.js/lib/languages/xml';
 import yaml from 'highlight.js/lib/languages/yaml';
 import type { Tokens } from 'marked';
 import { t } from '../i18n';
-import { copyTextToClipboard } from './clipboard';
-import { escapeHtml, safeLanguageClass } from './heavy-shared';
+import { copyTextToClipboard, escapeHtml, safeLanguageClass } from './heavy-shared';
 import { renderMermaidBlock } from './mermaid';
 
-/** 内置语言表（46 种常用；只注册一次）。 */
-const LANGUAGES: ReadonlyArray<readonly [string, LanguageFn]> = [
-  ['xml', xml],
-  ['css', css],
-  ['scss', scss],
-  ['less', less],
-  ['javascript', javascript],
-  ['typescript', typescript],
-  ['json', json],
-  ['yaml', yaml],
-  ['bash', bash],
-  ['shell', shell],
-  ['powershell', powershell],
-  ['python', python],
-  ['java', java],
-  ['c', c],
-  ['cpp', cpp],
-  ['csharp', csharp],
-  ['go', go],
-  ['rust', rust],
-  ['kotlin', kotlin],
-  ['swift', swift],
-  ['ruby', ruby],
-  ['php', php],
-  ['sql', sql],
-  ['markdown', markdown],
-  ['diff', diff],
-  ['dockerfile', dockerfile],
-  ['ini', ini],
-  ['makefile', makefile],
-  ['lua', lua],
-  ['r', r],
-  ['perl', perl],
-  ['graphql', graphql],
-  ['protobuf', protobuf],
-  ['plaintext', plaintext],
-  ['dart', dart],
-  ['scala', scala],
-  ['elixir', elixir],
-  ['haskell', haskell],
-  ['clojure', clojure],
-  ['groovy', groovy],
-  ['julia', julia],
-  ['matlab', matlab],
-  ['nginx', nginx],
-  ['vim', vim],
-  ['cmake', cmake],
-  ['gradle', gradle],
-  ['wasm', wasm],
-];
-
-for (const [name, definition] of LANGUAGES) {
-  try {
-    hljs.registerLanguage(name, definition);
-  } catch {
-    // 单个语言注册失败不应拖垮整块高亮（未知语言回退纯文本）。
-  }
+for (const [name, def] of Object.entries<LanguageFn>({
+  xml, css, scss, less, javascript, typescript, json, yaml, bash, shell, powershell, python, java, c, cpp, csharp,
+  go, rust, kotlin, swift, ruby, php, sql, markdown, diff, dockerfile, ini, makefile, lua, r, perl, graphql,
+  protobuf, plaintext, dart, scala, elixir, haskell, clojure, groovy, julia, matlab, nginx, vim, cmake, gradle, wasm,
+})) {
+  try { hljs.registerLanguage(name, def); } catch { /* ignore */ }
 }
 
-/** 代码块别名 → hljs 语言名（hljs 自身的 aliases 之外再补一批常见写法）。 */
-const LANGUAGE_ALIASES: Readonly<Record<string, string>> = {
-  html: 'xml',
-  htm: 'xml',
-  svg: 'xml',
-  vue: 'xml',
-  md: 'markdown',
-  yml: 'yaml',
-  sh: 'bash',
-  zsh: 'bash',
-  ps1: 'powershell',
-  pwsh: 'powershell',
-  docker: 'dockerfile',
-  make: 'makefile',
-  'c++': 'cpp',
-  'c#': 'csharp',
-  cs: 'csharp',
-  rs: 'rust',
-  py: 'python',
-  rb: 'ruby',
-  kt: 'kotlin',
-  jsx: 'javascript',
-  mjs: 'javascript',
-  cjs: 'javascript',
-  tsx: 'typescript',
-  mts: 'typescript',
-  cts: 'typescript',
-  jsonc: 'json',
-  text: 'plaintext',
-  txt: 'plaintext',
-  plain: 'plaintext',
-};
+const LANGUAGE_ALIASES: Record<string, string> = Object.assign(Object.create(null) as Record<string, string>, {
+  html: 'xml', htm: 'xml', svg: 'xml', vue: 'xml', md: 'markdown', yml: 'yaml', sh: 'bash', zsh: 'bash',
+  ps1: 'powershell', pwsh: 'powershell', docker: 'dockerfile', make: 'makefile', 'c++': 'cpp', 'c#': 'csharp',
+  cs: 'csharp', rs: 'rust', py: 'python', rb: 'ruby', kt: 'kotlin', jsx: 'javascript', mjs: 'javascript',
+  cjs: 'javascript', tsx: 'typescript', mts: 'typescript', cts: 'typescript', jsonc: 'json',
+  text: 'plaintext', txt: 'plaintext', plain: 'plaintext',
+});
 
-/** 解析代码块语言：返回 hljs 可高亮的语言名；未知返回空串。 */
 export function resolveHighlightLanguage(raw: string): string {
   const normalized = raw.trim().toLowerCase();
-  if (normalized === '') return '';
+  if (!normalized) return '';
   const alias = Object.prototype.hasOwnProperty.call(LANGUAGE_ALIASES, normalized) ? LANGUAGE_ALIASES[normalized] : '';
-  const candidates = [normalized, alias];
-  for (const candidate of candidates) {
-    if (candidate === '') continue;
-    try {
-      if (hljs.getLanguage(candidate)) return candidate;
-    } catch {
-      // getLanguage 对奇怪名字可能抛错：当作未知继续。
-    }
+  for (const candidate of [normalized, alias]) {
+    if (!candidate) continue;
+    try { if (hljs.getLanguage(candidate)) return candidate; } catch { /* ignore */ }
   }
   return '';
 }
 
-export interface CodeHighlightResult {
-  /** 已在内部转义过的 HTML（hljs span / 纯文本）。 */
-  html: string;
-  /** 实际使用的 hljs 语言名（未知为空串）。 */
-  language: string;
-  /** 是否真的走了高亮（未知语言为 false）。 */
-  known: boolean;
-}
+export interface CodeHighlightResult { html: string; language: string; known: boolean }
 
-/** 高亮一段源码；未知语言 / 高亮异常一律回退「转义纯文本」。 */
 export function highlightCode(source: string, rawLanguage: string): CodeHighlightResult {
   const language = resolveHighlightLanguage(rawLanguage);
-  if (language === '') return { html: escapeHtml(source), language: '', known: false };
-  try {
-    const result = hljs.highlight(source, { language, ignoreIllegals: true });
-    return { html: result.value, language, known: true };
-  } catch {
-    return { html: escapeHtml(source), language, known: false };
-  }
+  if (!language) return { html: escapeHtml(source), language: '', known: false };
+  try { return { html: hljs.highlight(source, { language, ignoreIllegals: true }).value, language, known: true }; }
+  catch { return { html: escapeHtml(source), language, known: false }; }
 }
 
-/** 复制按钮文案：统一走插件 i18n（随宿主 locale 实时切换）。 */
-function copyLabels(): { copy: string; copied: string } {
-  return { copy: t('umsg.copy'), copied: t('umsg.copied') };
-}
-
-/** marked renderer.code 的实现：chrome（语言标签 + 复制按钮）+ 高亮代码。 */
 export function renderCodeBlock(token: Tokens.Code): string {
   const source = typeof token.text === 'string' ? token.text : '';
-  const info = typeof token.lang === 'string' ? token.lang.trim() : '';
-  const requested = info === '' ? '' : (info.split(/\s+/u)[0] ?? '');
+  const requested = typeof token.lang === 'string' ? (token.lang.trim().split(/\s+/u)[0] ?? '') : '';
   if (requested.toLowerCase() === 'mermaid') return renderMermaidBlock(source);
-
-  const result = highlightCode(source, requested);
-  const { copy } = copyLabels();
-  const label = requested === '' ? 'text' : requested;
-  const safeLang = result.language === '' ? '' : safeLanguageClass(result.language);
-  const classes = [
-    result.known ? 'hljs' : '',
-    safeLang === '' ? '' : `language-${safeLang}`,
-  ].filter(Boolean);
-  const codeClassAttr = classes.length > 0 ? ` class="${classes.join(' ')}"` : '';
-  return [
-    '<div class="dci-md-codeblock">',
-    '<div class="dci-md-codebar">',
-    `<span class="dci-md-codelang">${escapeHtml(label)}</span>`,
-    `<button type="button" class="dci-md-copy" title="${escapeHtml(copy)}"><span class="dci-md-copy-glyph" aria-hidden="true"></span><span class="dci-md-copy-text">${escapeHtml(copy)}</span></button>`,
-    '</div>',
-    `<pre class="dci-md-pre"><code${codeClassAttr}>${result.html}</code></pre>`,
-    '</div>\n',
-  ].join('');
+  const res = highlightCode(source, requested);
+  const copy = escapeHtml(t('umsg.copy'));
+  const safeLang = res.language ? safeLanguageClass(res.language) : '';
+  const cls = [res.known ? 'hljs' : '', safeLang ? `language-${safeLang}` : ''].filter(Boolean).join(' ');
+  return (
+    `<div class="dci-md-codeblock"><div class="dci-md-codebar"><span class="dci-md-codelang">${escapeHtml(requested || 'text')}</span>` +
+    `<button type="button" class="dci-md-copy" title="${copy}"><span class="dci-md-copy-glyph" aria-hidden="true"></span>` +
+    `<span class="dci-md-copy-text">${copy}</span></button></div>` +
+    `<pre class="dci-md-pre"><code${cls ? ` class="${cls}"` : ''}>${res.html}</code></pre></div>\n`
+  );
 }
 
-/* ---------- 激活期：复制按钮（事件委托，返回 cleanup） ---------- */
-
-const COPY_FEEDBACK_MS = 1200;
-
-function flashCopied(
-  button: HTMLButtonElement,
-  timers: Map<HTMLButtonElement, number>,
-  isDisposed: () => boolean,
-): void {
-  const prev = timers.get(button);
-  if (prev !== undefined) window.clearTimeout(prev);
-  const { copy, copied } = copyLabels();
-  button.dataset.dciCopied = 'true';
-  const text = button.querySelector('.dci-md-copy-text');
-  if (text) text.textContent = copied;
-  const timer = window.setTimeout(() => {
-    timers.delete(button);
-    if (isDisposed() || !button.isConnected) return;
-    delete button.dataset.dciCopied;
-    if (text) text.textContent = copy;
-  }, COPY_FEEDBACK_MS);
-  timers.set(button, timer);
-}
-
-/**
- * innerHTML 落地后的复制按钮激活（基础渲染 `activateMarkdown` 调用）。
- * 没有代码块时零开销；返回 cleanup 摘掉监听与计时器。
- */
 export function activateCodeBlocks(root: HTMLElement): (() => void) | undefined {
   if (!root.querySelector('.dci-md-copy')) return undefined;
   let disposed = false;
   const timers = new Map<HTMLButtonElement, number>();
   const onClick = (event: Event): void => {
-    const target = event.target instanceof Element ? event.target.closest('.dci-md-copy') : null;
-    if (!(target instanceof HTMLButtonElement) || !root.contains(target)) return;
-    const block = target.closest('.dci-md-codeblock');
-    const code = block ? block.querySelector('code') : null;
-    if (!code) return;
-    const text = code.textContent ?? '';
-    void copyTextToClipboard(text).then((ok) => {
-      if (!ok || disposed || !target.isConnected) return;
-      flashCopied(target, timers, () => disposed);
+    const btn = event.target instanceof Element ? event.target.closest('.dci-md-copy') : null;
+    const code = btn instanceof HTMLButtonElement && root.contains(btn) ? btn.closest('.dci-md-codeblock')?.querySelector('code') : null;
+    if (!code || !(btn instanceof HTMLButtonElement)) return;
+    void copyTextToClipboard(code.textContent ?? '').then((ok) => {
+      if (!ok || disposed || !btn.isConnected) return;
+      const prev = timers.get(btn);
+      if (prev !== undefined) window.clearTimeout(prev);
+      const textEl = btn.querySelector('.dci-md-copy-text');
+      const copyLabel = t('umsg.copy');
+      btn.dataset.dciCopied = 'true';
+      if (textEl) textEl.textContent = t('umsg.copied');
+      timers.set(btn, window.setTimeout(() => {
+        timers.delete(btn);
+        if (disposed || !btn.isConnected) return;
+        delete btn.dataset.dciCopied;
+        if (textEl) textEl.textContent = copyLabel;
+      }, 1200));
     });
   };
   root.addEventListener('click', onClick);

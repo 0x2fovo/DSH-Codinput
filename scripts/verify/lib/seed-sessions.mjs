@@ -1,42 +1,28 @@
-/**
- * Seed switchable Sessions into an isolated DSH_HOME (session-switch probe fixture).
- *
- * @module scripts/verify/lib/seed-sessions
- */
+/** Seed switchable Sessions into an isolated DSH_HOME (session-switch probe fixture). */
 import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
-import { toHostEnvPath } from './probe-host.mjs'
+import { toHostEnvPath } from './runner.mjs'
 
-/** SSE frame for one mock Messages event. */
-function sse(event) {
-  return 'event: ' + event.type + '\ndata: ' + JSON.stringify(event) + '\n\n'
-}
+const sse = (ev) => `event: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`
 
-/** Mock Anthropic-Messages endpoint: answers one text turn per request. */
 function startMockLlm() {
   return new Promise((resolvePromise, reject) => {
-    const server = createServer((request, response) => {
+    const server = createServer((req, res) => {
       let body = ''
-      request.on('data', chunk => { body += chunk })
-      request.on('error', () => {})
-      request.on('end', () => {
-        if (!/\/messages$/u.test(request.url || '')) {
-          response.writeHead(404, { 'content-type': 'application/json' })
-          response.end('{"error":{"message":"not found"}}')
-          return
+      req.on('data', (c) => { body += c })
+      req.on('error', () => {})
+      req.on('end', () => {
+        if (!/\/messages$/u.test(req.url || '')) {
+          res.writeHead(404, { 'content-type': 'application/json' })
+          return res.end('{"error":{"message":"not found"}}')
         }
         let model = 'deepseek-flash'
-        try {
-          const parsed = JSON.parse(body)
-          if (typeof parsed.model === 'string') model = parsed.model
-        } catch {
-          /* the mock only needs a model label; malformed bodies still get an answer */
-        }
-        response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' })
-        response.end([
+        try { const p = JSON.parse(body); if (typeof p.model === 'string') model = p.model } catch { /* default */ }
+        res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' })
+        res.end([
           { type: 'message_start', message: { id: 'msg_mock', type: 'message', role: 'assistant', model, content: [], stop_reason: null, usage: { input_tokens: 12, output_tokens: 1 } } },
           { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
           { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'ok from mock' } },
@@ -51,170 +37,73 @@ function startMockLlm() {
   })
 }
 
-/** Read the Workspace store of one isolated home, if it exists. */
-function readWorkspace(hostHome) {
-  const path = join(hostHome, 'storages', 'workspace.json')
-  if (!existsSync(path)) return null
-  try {
-    return { path, data: JSON.parse(readFileSync(path, 'utf8')) }
-  } catch {
-    return null
-  }
-}
-
-/**
- * Resolve the default Workspace of an isolated home, writing the first-run store
- * shape (one default Workspace) when the home has none yet.
- * @param {string} hostHome - isolated DSH_HOME.
- * @returns {{storePath: string, data: object, workspaceId: string, workspacePath: string}}
- */
 function ensureWorkspace(hostHome) {
-  const store = readWorkspace(hostHome)
-  if (store !== null) {
-    const global = store.data && store.data.global ? store.data.global : {}
-    const workspaceId = typeof global.defaultWorkspaceId === 'string' ? global.defaultWorkspaceId : (Array.isArray(global.workspaceIds) ? global.workspaceIds[0] : undefined)
-    const record = workspaceId !== undefined ? store.data.tables?.workspaces?.[workspaceId] : undefined
-    if (record && typeof record.path === 'string') return { storePath: store.path, data: store.data, workspaceId, workspacePath: record.path }
+  const storePath = join(hostHome, 'storages', 'workspace.json')
+  if (existsSync(storePath)) {
+    try {
+      const data = JSON.parse(readFileSync(storePath, 'utf8')), g = data?.global ?? {}
+      const workspaceId = typeof g.defaultWorkspaceId === 'string' ? g.defaultWorkspaceId : g.workspaceIds?.[0]
+      const rec = workspaceId ? data.tables?.workspaces?.[workspaceId] : undefined
+      if (rec && typeof rec.path === 'string') return { storePath, data, workspaceId, workspacePath: rec.path }
+    } catch { /* rewrite default */ }
   }
-  const workspaceId = randomUUID()
-  const workspacePath = join(hostHome, 'workspace')
+  const workspaceId = randomUUID(), workspacePath = join(hostHome, 'workspace'), now = new Date().toISOString()
   mkdirSync(workspacePath, { recursive: true })
   mkdirSync(join(hostHome, 'storages'), { recursive: true })
-  const now = new Date().toISOString()
   const data = {
     unit: { name: 'workspace', version: 2 },
     global: { initialized: true, workspaceIds: [workspaceId], archivedSessionIds: [], pinnedSessionIds: [], defaultWorkspaceId: workspaceId },
-    tables: {
-      workspaces: {
-        [workspaceId]: { path: workspacePath, title: 'default-workspace', sessionIds: [], createdAt: now, updatedAt: now },
-      },
-    },
+    tables: { workspaces: { [workspaceId]: { path: workspacePath, title: 'default-workspace', sessionIds: [], createdAt: now, updatedAt: now } } },
   }
-  const storePath = join(hostHome, 'storages', 'workspace.json')
   writeFileSync(storePath, JSON.stringify(data, null, 2))
   return { storePath, data, workspaceId, workspacePath }
 }
 
-/** Every Session directory under one DSH_HOME, flattened across project folders. */
-function sessionDirs(hostHome) {
+const sessionDirs = (hostHome) => {
   const root = join(hostHome, 'sessions')
   if (!existsSync(root)) return []
-  const found = []
-  for (const project of readdirSync(root)) {
-    const projectDir = join(root, project)
-    let entries = []
+  return readdirSync(root).flatMap((p) => {
     try {
-      entries = readdirSync(projectDir, { withFileTypes: true })
-    } catch {
-      continue
-    }
-    for (const entry of entries) {
-      if (entry.isDirectory() && entry.name.startsWith('session-')) {
-        found.push({ id: entry.name, dir: join(projectDir, entry.name) })
-      }
-    }
-  }
-  return found
+      return readdirSync(join(root, p), { withFileTypes: true })
+        .filter((e) => e.isDirectory() && e.name.startsWith('session-'))
+        .map((e) => ({ id: e.name, dir: join(root, p, e.name) }))
+    } catch { return [] }
+  })
 }
 
-/** A Session that recorded at least one turn (blank logs are a header line only). */
-function isNonBlank(dir) {
-  let files = []
+const isNonBlank = (dir) => {
   try {
-    files = readdirSync(dir)
-  } catch {
-    return false
-  }
-  for (const name of files) {
-    if (!/^session\.v\d+\.jsonl(\.zstd)?$/u.test(name)) continue
-    const filePath = join(dir, name)
-    if (!existsSync(filePath)) continue
-    try {
-      const stat = statSync(filePath)
-      if (stat.isFile() && stat.size > 900) return true
-    } catch {
-      /* raced with the writer: treat as not ready */
-    }
-  }
-  return false
+    return readdirSync(dir).some((n) => /^session\.v\d+\.jsonl(\.zstd)?$/u.test(n) && (() => {
+      try { const s = statSync(join(dir, n)); return s.isFile() && s.size > 900 } catch { return false }
+    })())
+  } catch { return false }
 }
 
-/**
- * Ensure the isolated home has at least `count` non-blank Sessions listed in its
- * default Workspace, then return their ids (creates them with a mock model).
- *
- * @param {object} host - result of prepareHost (`hostHome`, `bin`).
- * @param {number} count - how many switchable Sessions the probe needs.
- * @returns {Promise<{ids: string[], created: string[], warnings: string[]}>}
- */
 export async function seedSessions(host, count = 2) {
-  const warnings = []
-  if (!host.bin || !existsSync(host.bin)) {
-    warnings.push('host CLI missing at ' + String(host.bin))
-    return { ids: [], created: [], warnings }
-  }
-  const workspace = ensureWorkspace(host.hostHome)
-  const record = workspace.data.tables.workspaces[workspace.workspaceId]
+  if (!host.bin || !existsSync(host.bin)) return { ids: [], created: [], warnings: [`host CLI missing at ${String(host.bin)}`] }
+  const warnings = [], ws = ensureWorkspace(host.hostHome), record = ws.data.tables.workspaces[ws.workspaceId]
   const listedIds = Array.isArray(record.sessionIds) ? record.sessionIds : []
-
-  const projectDirOf = sessionId => {
-    const root = join(host.hostHome, 'sessions')
-    if (!existsSync(root)) return null
-    for (const project of readdirSync(root)) {
-      if (existsSync(join(root, project, sessionId))) return project
-    }
-    return null
-  }
-  const usable = sessionId => {
-    const project = projectDirOf(sessionId)
-    return project !== null && isNonBlank(join(host.hostHome, 'sessions', project, sessionId))
-  }
-
-  const existing = listedIds.filter(usable)
-  const initialIds = new Set(sessionDirs(host.hostHome).map(item => item.id))
-  const seenIds = new Set(initialIds)
+  const dirs = () => sessionDirs(host.hostHome)
+  const usable = (sid) => dirs().some((d) => d.id === sid && isNonBlank(d.dir))
+  const existing = listedIds.filter(usable), initialIds = new Set(dirs().map((i) => i.id)), seenIds = new Set(initialIds)
   if (existing.length < count) {
     const { server, port } = await startMockLlm()
     try {
-      for (let index = existing.length; index < count; index += 1) {
-        // Some builds keep a background worker alive after printing the answer, so the
-        // child may need killing; what matters is the Session log it wrote. stdin is
-        // ignored so a headless run never waits on a pipe nobody feeds.
-        const result = spawnSync(process.execPath, [host.bin, 'headless', 'seed session ' + (index + 1) + ' for the session-switch probe'], {
-          cwd: workspace.workspacePath,
-          env: Object.assign({}, process.env, {
-            DSH_HOME: toHostEnvPath(host.hostHome),
-            DEEPSEEK_API_KEY: 'mock-key',
-            DEEPSEEK_BASE_URL: 'http://127.0.0.1:' + port,
-          }),
-          encoding: 'utf8',
-          timeout: 90000,
-          windowsHide: true,
-          stdio: ['ignore', 'pipe', 'pipe'],
+      for (let i = existing.length; i < count; i += 1) {
+        const res = spawnSync(process.execPath, [host.bin, 'headless', `seed session ${i + 1} for the session-switch probe`], {
+          cwd: ws.workspacePath,
+          env: { ...process.env, DSH_HOME: toHostEnvPath(host.hostHome), DEEPSEEK_API_KEY: 'mock-key', DEEPSEEK_BASE_URL: `http://127.0.0.1:${port}` },
+          encoding: 'utf8', timeout: 90000, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
         })
-        const currentDirs = sessionDirs(host.hostHome)
-        const newlySeeded = currentDirs.filter(item => !seenIds.has(item.id) && isNonBlank(item.dir))
-        for (const item of currentDirs) seenIds.add(item.id)
-        if (newlySeeded.length === 0) {
-          warnings.push('dsh headless run ' + (index + 1) + ' did not leave a non-blank Session: exit ' + String(result.status) + ' ' + String(result.stderr || result.stdout || result.error || '').slice(-500))
-        }
+        const current = dirs(), seeded = current.filter((item) => !seenIds.has(item.id) && isNonBlank(item.dir))
+        for (const item of current) seenIds.add(item.id)
+        if (!seeded.length) warnings.push(`dsh headless run ${i + 1} left no non-blank Session: exit ${res.status} ${String(res.stderr || res.stdout || res.error || '').slice(-500)}`)
       }
-    } finally {
-      await new Promise(resolvePromise => server.close(resolvePromise))
-    }
+    } finally { await new Promise((r) => server.close(r)) }
   }
-
-  const created = []
-  for (const item of sessionDirs(host.hostHome)) {
-    if (initialIds.has(item.id)) continue
-    if (!isNonBlank(item.dir)) continue
-    created.push(item.id)
-  }
-
-  const nextIds = [...new Set([...listedIds, ...created])]
-  record.sessionIds = nextIds
-  writeFileSync(workspace.storePath, JSON.stringify(workspace.data, null, 2))
-
-  const ids = nextIds.filter(usable)
+  const created = dirs().filter((i) => !initialIds.has(i.id) && isNonBlank(i.dir)).map((i) => i.id)
+  record.sessionIds = [...new Set([...listedIds, ...created])]
+  writeFileSync(ws.storePath, JSON.stringify(ws.data, null, 2))
+  const ids = record.sessionIds.filter(usable)
   return { ids: ids.slice(0, Math.max(count, ids.length)), created, warnings }
 }

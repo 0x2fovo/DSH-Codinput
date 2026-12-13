@@ -1,83 +1,51 @@
-/**
- * 运行中提交策略（Issue #18）：从宿主 `conversation.composer.bar` 或
- * `settings.general.item`（id: 'composer-enter'）的官方条目 inject 面读取
- * 实时 `busyEnter` 偏好（`HostObservable<'queue' | 'steer'>`），无须在插件
- * 设置里重复造开关，也不占用任何宿主私有 API。
- *
- * 注意：调用官方 `conversation.composer.bar` 条目的 `inject(undefined)` 时
- * 宿主首行即返回不依赖会话的通用字段（含 `hooks.busyEnter`），不会触发
- * `sessions`/`inputHub`/`fileIntake` 查询；旧 0.2.0 宿主缺席该 hook 时
- * 安全回退 `'queue'`。
- */
-
-import { useCallback, useMemo, useSyncExternalStore } from 'react';
+/** 运行中提交策略：从宿主官方 bar/settings 条目 inject 面读取实时 `busyEnter` 偏好。 */
+import { useMemo } from 'react';
 import type { HostObservable, SlotEntryLike } from './host-types';
 import { useSlotEntries } from './components/slotEntry';
+import { useSnapshot } from './components/useSnapshot';
+import { PLUGIN_ID } from './util';
 
 export type BusyEnterBehavior = 'queue' | 'steer';
-
 export const DEFAULT_BUSY_ENTER_BEHAVIOR: BusyEnterBehavior = 'queue';
+export const normalizeBusyEnter = (value: unknown): BusyEnterBehavior => (value === 'steer' ? 'steer' : 'queue');
 
-export function normalizeBusyEnter(value: unknown): BusyEnterBehavior {
-  return value === 'steer' ? 'steer' : 'queue';
+export function resolveSubmitMode(preferred: BusyEnterBehavior, running: boolean, steeringAvailable: boolean): BusyEnterBehavior {
+  return running && steeringAvailable && preferred === 'steer' ? 'steer' : 'queue';
 }
 
-export function resolveSubmitMode(
-  preferred: BusyEnterBehavior,
-  running: boolean,
-  steeringAvailable: boolean,
-): BusyEnterBehavior {
-  if (!running || !steeringAvailable) return 'queue';
-  return preferred === 'steer' ? 'steer' : 'queue';
-}
-
-function isCodinputEntry(entry: SlotEntryLike): boolean {
-  return entry.registrant === 'dsh-codinput' || entry.options?.registrant === 'dsh-codinput';
-}
-
-function extractBusyEnterObservable(entry: unknown): HostObservable<unknown> | null {
-  const record = entry as SlotEntryLike | null | undefined;
-  if (!record || typeof record !== 'object' || typeof record.inject !== 'function') return null;
+function extractBusyEnter(entry: unknown): HostObservable<unknown> | null {
+  const rec = entry as SlotEntryLike | null | undefined;
+  if (!rec || typeof rec !== 'object' || typeof rec.inject !== 'function') return null;
   try {
-    const face = record.inject(undefined) as { hooks?: { busyEnter?: unknown } } | null | undefined;
-    const obs = face?.hooks?.busyEnter as HostObservable<unknown> | undefined;
-    if (obs && typeof obs.getSnapshot === 'function' && typeof obs.subscribe === 'function') {
-      return obs;
-    }
+    const obs = (rec.inject(undefined) as { hooks?: { busyEnter?: unknown } } | null | undefined)?.hooks?.busyEnter as
+      | HostObservable<unknown>
+      | undefined;
+    return obs && typeof obs.getSnapshot === 'function' && typeof obs.subscribe === 'function' ? obs : null;
   } catch {
-    /* 宿主或第三方条目的 inject 若依赖必填 sessionId 并抛错，忽略并继续探测 */
+    return null;
   }
-  return null;
 }
 
 export function findBusyEnterInBarEntries(barEntries: readonly unknown[]): HostObservable<unknown> | null {
-  const candidates: SlotEntryLike[] = [];
+  let fallback: HostObservable<unknown> | null = null;
   for (const raw of barEntries) {
-    const entry = raw as SlotEntryLike | null | undefined;
-    if (!entry || typeof entry !== 'object' || isCodinputEntry(entry)) continue;
-    candidates.push(entry);
+    const e = raw as SlotEntryLike | null | undefined;
+    if (!e || typeof e !== 'object' || e.registrant === PLUGIN_ID || e.options?.registrant === PLUGIN_ID) continue;
+    const obs = extractBusyEnter(e);
+    if (!obs) continue;
+    if ((e.options?.priority ?? 0) >= 0) return obs;
+    fallback ??= obs;
   }
-  // 优先检查官方默认条目（priority >= 0），再检查其他非本插件条目。
-  for (const entry of candidates) {
-    if ((entry.options?.priority ?? 0) < 0) continue;
-    const obs = extractBusyEnterObservable(entry);
-    if (obs) return obs;
-  }
-  for (const entry of candidates) {
-    if ((entry.options?.priority ?? 0) >= 0) continue;
-    const obs = extractBusyEnterObservable(entry);
-    if (obs) return obs;
-  }
-  return null;
+  return fallback;
 }
 
 export function findBusyEnterInSettingsEntries(settingsEntries: readonly unknown[]): HostObservable<unknown> | null {
-  // 退路：官方设置条目 settings.general.item (id: 'composer-enter') 同样暴露 hooks.busyEnter。
   for (const raw of settingsEntries) {
-    const entry = raw as SlotEntryLike | null | undefined;
-    if (!entry || typeof entry !== 'object' || entry.options?.id !== 'composer-enter') continue;
-    const obs = extractBusyEnterObservable(entry);
-    if (obs) return obs;
+    const e = raw as SlotEntryLike | null | undefined;
+    if (e && typeof e === 'object' && e.options?.id === 'composer-enter') {
+      const obs = extractBusyEnter(e);
+      if (obs) return obs;
+    }
   }
   return null;
 }
@@ -94,27 +62,5 @@ export function useBusyEnterBehavior(): BusyEnterBehavior {
   const settingsEntries = useSlotEntries('settings.general.item');
   const barSource = useMemo(() => findBusyEnterInBarEntries(barEntries), [barEntries]);
   const settingsSource = useMemo(() => findBusyEnterInSettingsEntries(settingsEntries), [settingsEntries]);
-  const source = barSource ?? settingsSource;
-
-  const subscribe = useCallback(
-    (fn: () => void) => {
-      if (!source) return () => {};
-      try {
-        return source.subscribe(fn) ?? (() => {});
-      } catch {
-        return () => {};
-      }
-    },
-    [source],
-  );
-  const getSnapshot = useCallback((): BusyEnterBehavior => {
-    if (!source) return DEFAULT_BUSY_ENTER_BEHAVIOR;
-    try {
-      return normalizeBusyEnter(source.getSnapshot());
-    } catch {
-      return DEFAULT_BUSY_ENTER_BEHAVIOR;
-    }
-  }, [source]);
-
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  return normalizeBusyEnter(useSnapshot(barSource ?? settingsSource ?? undefined));
 }

@@ -1,29 +1,17 @@
-/** React 桥：HostObservable（getSnapshot + subscribe）→ useSyncExternalStore。 */
-
+/** React 桥：HostObservable → useSyncExternalStore。 */
 import { useCallback, useSyncExternalStore } from 'react';
 import type { HostObservable } from '../host-types';
 
 const NOOP = (): void => {};
 
 export function useSnapshot<T>(source: HostObservable<T> | undefined): T | undefined {
-  const subscribe = useCallback(
-    (fn: () => void) => {
-      if (!source || typeof source.subscribe !== 'function') return NOOP;
-      try {
-        return source.subscribe(fn) ?? NOOP;
-      } catch {
-        return NOOP;
-      }
-    },
-    [source],
-  );
+  const subscribe = useCallback((fn: () => void) => {
+    try { return typeof source?.subscribe === 'function' ? source.subscribe(fn) ?? NOOP : NOOP; }
+    catch { return NOOP; }
+  }, [source]);
   const getSnapshot = useCallback((): T | undefined => {
-    if (!source || typeof source.getSnapshot !== 'function') return undefined;
-    try {
-      return source.getSnapshot();
-    } catch {
-      return undefined;
-    }
+    try { return typeof source?.getSnapshot === 'function' ? source.getSnapshot() : undefined; }
+    catch { return undefined; }
   }, [source]);
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }

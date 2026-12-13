@@ -1,441 +1,411 @@
 /**
- * 编辑区：CodeMirror 6 本体 + 草稿单写镜像。
- *
- * 官方输入机是唯一事实源：本地键入经 setDraft 单写入口上报；官方侧变化
- * （pick 补全、claim、提交清空、会话切换）回写灌入编辑器（external 标注，
- * 不再回写）。草稿与光标全程保留，形态切换不触碰。
- *
- * 拆分模块：
- * - `editor-draft-sync.ts`：草稿惰性序列化、空闲去抖发布、外部差异回写对账；
- * - `editor-track.ts`：触发词判定与 rAF 合并上报；
- * - `editor-height-lock.ts`：自动增高连按稳高；
- * - `editor-keymap.ts`：菜单裁决、IME 守卫与发送/换行快捷键。
+ * CodeMirror 6 editor pane: on-demand draft publishing, minimal external diff sync,
+ * trigger tracking, auto-grow repeat height-lock, and menu/IME/hotkey arbitration.
  */
-
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import { EditorView } from '@codemirror/view';
-import type { Text } from '@codemirror/state';
+import { Transaction, type Text } from '@codemirror/state';
 import type { ComposerKeyboard, InputState, InputActions, InputTriggerController } from '../host-types';
-import {
-  createEditorExtensions,
-  createEditorState,
-  ensureEditorShadow,
-  applyEditorOptions,
-  subscribeEditorPrefs,
-  setEditorEditable,
-  setEditorHooks,
-  clearEditorHooks,
-  takeEditorSnapshot,
-  putEditorSnapshot,
-  readEditorDoc,
-  readEditorDocRef,
-  rememberEditorDoc,
-  enterEditor,
-  leaveEditor,
-  rememberDetachedHost,
-  takeDetachedHost,
-  installEditor3dCompat,
-} from '../cm';
-import { reportTrack } from '../triggers';
+import * as cm from '../cm';
+import { adjudicateSpace, arbitrateForMenu, reportTrack } from '../triggers';
 import { loadPrefs } from '../prefs';
-import {
-  clearDraftIdleTimer,
-  createDraftSyncState,
-  flushDraftToHost,
-  publishDraftToHost,
-  readLatestDraftText,
-  reconcileExternalHostDraft,
-  scheduleIdleDraftPublish,
-} from './editor-draft-sync';
-import { createHeightLock } from './editor-height-lock';
-import { createEditorKeyHandlers } from './editor-keymap';
-import { classifyDoc, createEditorTrack, justStartedTrigger } from './editor-track';
+import { matchEvent } from '../hotkey';
+import { diagDebug } from '../diag';
 
-/** 宿主语义动作前可调的编辑器控制面（表面/工具行持有）。 */
 export interface EditorControl {
-  /** 把本地草稿同步给官方输入机（有差异才写）。 */
   flush(): void;
-  /** flush + 用当前光标重新上报触发管线（pick/claim 的 draftRev CAS 需要）。 */
   flushAndTrack(): void;
-  /**
-   * 同步读编辑器里最新文本（本地事实源）。界面侧的 draftRef 只跟 rAF 回调更新，
-   * 「最后一笔输入 + 同一帧点发送」会读到上一拍的旧值（误判空草稿走 Steer）。
-   */
   getDraft(): string;
 }
 
-export interface DraftMeta {
-  readonly empty: boolean;
-  readonly plain: boolean;
-  readonly dirty: boolean;
-}
+export interface DraftMeta { readonly empty: boolean; readonly plain: boolean; readonly dirty: boolean }
 
 export interface EditorPaneProps {
   state: InputState | undefined;
   actions: InputActions | undefined;
   triggers: InputTriggerController | undefined;
-  /** 键盘面：track 上报取实时 snapshot（pick 的 draftRev CAS 要求机器当拍修订号）。 */
   keyboard?: ComposerKeyboard;
-  /** 发送手势（Enter/Ctrl+Enter 由偏好决定）：空草稿转队列全量 Steer。 */
   onSendGesture(): void;
   placeholder: string;
-  /** 宿主表面持有的编辑器句柄（caret 屏幕坐标锚定候选菜单）。 */
   viewRef: { current: EditorView | null };
-  /** 表面持有时可执行「同步草稿」控制（发送按钮 / 菜单遮罩层等宿主读写前）。 */
   editorCtlRef?: { current: EditorControl | null };
-  /** 本地草稿文本上报（挂载/外部回写/状态切换时使用）。 */
   onDraftText?(text: string): void;
-  /** 零序列化草稿元状态上报（热输入路径仅传 O(1) 空/命令判定与脏标记）。 */
   onDraftMeta?(meta: DraftMeta): void;
-  /** ShadowRoot 内 `.cm-scroller` 滚动回调（scroll 不跨阴影边界冒泡，供分屏同步滚动用）。 */
   onEditorScroll?(): void;
-  /** 外层 `.dci-body` 引用与是否自动增高：连按 Enter/Backspace 时临时稳高，避免宿主 ResizeObserver 每行触发整页样式重算。 */
   bodyRef?: { current: HTMLDivElement | null };
   autoGrow?: boolean;
-  /** caret 移动回调（表面用于菜单锚点）。 */
   onCaretMoved?(caret: number): void;
-  /** 挂载后自动聚焦（侧栏打开等场景）。 */
   autoFocus?: boolean;
-  /** owner disabled（blocked/disabled 场景软禁用）。 */
   disabled?: boolean;
-  /** 独占整行（预览关闭时）；分屏下必须为 false，两栏各占一半。 */
   solo?: boolean;
-  /** 撤销历史/选区暂存的键（会话 id；hero 态用固定键）。 */
   stateKey?: string;
 }
 
-/** 停手多久后把草稿同步给官方输入机（持久化/其它插件读数用）。 */
+interface DraftSync {
+  latestDoc: Text | null; cachedDoc: Text | null; latestText: string; localDirty: boolean;
+  lastPublished: string; pending: string[]; superseded: string | null; idleTimer: number;
+}
+
 const IDLE_PUBLISH_MS = 500;
+const noop = (): void => {};
+
+const readDraft = (s: DraftSync): string => {
+  if (s.latestDoc !== null && s.cachedDoc !== s.latestDoc) {
+    s.latestText = s.latestDoc.toString();
+    s.cachedDoc = s.latestDoc;
+  }
+  return s.latestText;
+};
+
+function publishDraft(s: DraftSync, text: string, target: InputActions | undefined): void {
+  if (!target) return;
+  if (text === s.lastPublished) { s.localDirty = false; return; }
+  try { target.setDraft(text); } catch (err) { diagDebug('setDraft failed', err); return; }
+  s.lastPublished = text;
+  s.pending.push(text);
+  if (s.pending.length > 64) s.pending.shift();
+  if (s.cachedDoc === s.latestDoc && text === s.latestText) s.localDirty = false;
+}
+
+/** O(1) check of immutable CM Text for empty / non-command state without serializing. */
+function classifyDoc(doc: Text): { empty: boolean; plain: boolean } {
+  const iter = doc.iter();
+  while (!iter.next().done) {
+    const chunk = iter.value;
+    for (let i = 0; i < chunk.length; i += 1) {
+      const code = chunk.charCodeAt(i);
+      if (code !== 32 && code !== 10 && code !== 9 && code !== 13) return { empty: false, plain: code !== 47 };
+    }
+  }
+  return { empty: true, plain: false };
+}
+
+function tokenStart(text: string, end: number): number {
+  let i = end - 1;
+  for (const floor = Math.max(0, end - 256); i >= floor; i -= 1) {
+    const ch = text.charAt(i);
+    if (ch === ' ' || ch === '\n' || ch === '\t') break;
+  }
+  return i + 1;
+}
+
+const isTriggerChar = (ch: string) => ch === '/' || ch === '@';
+const justStartedTrigger = (text: string, caret: number) => {
+  const start = tokenStart(text, caret);
+  return caret - start === 1 && isTriggerChar(text.charAt(start));
+};
+const tokenStartsWithTrigger = (slice: string) => {
+  const start = tokenStart(slice, slice.length);
+  return start < slice.length && isTriggerChar(slice.charAt(start));
+};
 
 export function EditorPane(props: EditorPaneProps): JSX.Element {
   const { state, placeholder, autoFocus, viewRef, disabled, solo, stateKey, autoGrow } = props;
   const hostRef = useRef<HTMLDivElement | null>(null);
   const composingRef = useRef(false);
-  const compositionTimerRef = useRef(0);
-  const syncRef = useRef(createDraftSyncState());
-  const flushRef = useRef<() => void>(() => {});
-  const markTrackActiveRef = useRef<() => void>(() => {});
-  const releaseHeightLockRef = useRef<() => void>(() => {});
-  const appliedOptionsRef = useRef<{
-    view: EditorView;
-    lineNumbers: boolean;
-    fontFamily: string;
-    fontSize: number;
-    placeholder: string;
-  } | null>(null);
-  const appliedEditableRef = useRef<{ view: EditorView; editable: boolean } | null>(null);
+  const compTimerRef = useRef(0);
   const caretOffsetRef = useRef(0);
-
-  const clearCompositionTimer = (): void => {
-    if (compositionTimerRef.current !== 0) {
-      window.clearTimeout(compositionTimerRef.current);
-      compositionTimerRef.current = 0;
-    }
-  };
-
-  // 每次渲染读取最新协作对象进闭包（避免重建编辑器）。
+  const syncRef = useRef<DraftSync>({
+    latestDoc: null, cachedDoc: null, latestText: '', localDirty: false,
+    lastPublished: '', pending: [], superseded: null, idleTimer: 0,
+  });
+  const opsRef = useRef({ flush: noop, markTrack: noop, releaseLock: noop });
+  const appliedOptsRef = useRef<{ view: EditorView; sig: string } | null>(null);
+  const appliedEditRef = useRef<{ view: EditorView; editable: boolean } | null>(null);
   const liveRef = useRef(props);
   liveRef.current = props;
 
   const hostDraft = state?.draft ?? '';
-  /** 撤销历史/选区暂存键：会话变了就换一份编辑器（各自的历史互不串台）。 */
   const key = stateKey ?? 'default';
-  /**
-   * 当前会话键对应的最新 hydrated actions：切会话时 render 已把 liveRef 换成新会话
-   * props，而 layout cleanup 必须在 mutation 阶段比任何新 layout setup 先跑，
-   * 因此这里保存的仍是离场会话的最新 actions，不会误写进新会话。
-   */
-  const latestKeyActionsRef = useRef<{ key: string; actions: InputActions | undefined }>({
-    key,
-    actions: props.actions,
-  });
-  useLayoutEffect(() => {
-    latestKeyActionsRef.current = { key, actions: props.actions };
-  }, [key, props.actions]);
-  /** busy 阶段软锁（adjudicating / submitting 只读）与 owner disabled。 */
-  const locked =
-    disabled === true || (state !== undefined && (state.phase === 'adjudicating' || state.phase === 'submitting'));
+  // Keep latest hydrated actions per session key so layout cleanup flushes to the departing session.
+  const latestKeyActionsRef = useRef<{ key: string; actions: InputActions | undefined }>({ key, actions: props.actions });
+  useLayoutEffect(() => { latestKeyActionsRef.current = { key, actions: props.actions }; }, [key, props.actions]);
 
-  // ---- 创建编辑器（按会话键） ----
+  const locked = disabled === true || (state !== undefined && (state.phase === 'adjudicating' || state.phase === 'submitting'));
+
   useLayoutEffect(() => {
     const host = hostRef.current;
     if (!host) return;
     const prefs = loadPrefs();
-    const { shadow, mount, posEl } = ensureEditorShadow(host);
-    const syncState = syncRef.current;
+    const { shadow, mount, posEl } = cm.ensureEditorShadow(host);
+    const sync = syncRef.current;
 
-    const getActions = (): InputActions | undefined => liveRef.current.actions;
-    const readLatestText = (): string => readLatestDraftText(syncState);
-    const flushDraft = (): void => flushDraftToHost(syncState, getActions);
-    const scheduleIdlePublish = (): void => scheduleIdleDraftPublish(syncState, IDLE_PUBLISH_MS, getActions);
+    const clearComp = () => { if (compTimerRef.current !== 0) { window.clearTimeout(compTimerRef.current); compTimerRef.current = 0; } };
+    const clearIdle = () => { if (sync.idleTimer !== 0) { window.clearTimeout(sync.idleTimer); sync.idleTimer = 0; } };
+    const readText = () => readDraft(sync);
+    const flushDraft = (): void => {
+      clearIdle();
+      if (!sync.localDirty && sync.latestText === sync.lastPublished) return;
+      const text = readText();
+      if (text !== sync.lastPublished) publishDraft(sync, text, liveRef.current.actions);
+      else sync.localDirty = false;
+    };
+    const scheduleIdle = (): void => {
+      clearIdle();
+      sync.idleTimer = window.setTimeout(() => { sync.idleTimer = 0; publishDraft(sync, readText(), liveRef.current.actions); }, IDLE_PUBLISH_MS);
+    };
 
-    const track = createEditorTrack({
-      posEl,
-      getLive: () => liveRef.current,
-      readLatestText,
-      shouldPublishBeforeTrack: (fullText) => syncState.localDirty || fullText !== syncState.lastPublished,
-      publish: (text) => publishDraftToHost(syncState, text, getActions()),
-      isTriggerStart: justStartedTrigger,
-    });
-    markTrackActiveRef.current = () => track.markActive(true);
+    let lastLine = -1; let lastCol = -1; let trackRaf = 0; let trackActive = false;
+    let pendingTrack: { doc: Text; docChanged: boolean; caret: number } | null = null;
 
-    /** flush + 用当前光标重报触发管线（宿主 pick/claim 的 span.draftRev 必须当拍）。 */
+    const writePos = (doc: Text, caret: number): void => {
+      const c = Math.max(0, Math.min(doc.length, caret));
+      const line = doc.lineAt(c);
+      const col = c - line.from + 1;
+      if (lastLine === line.number && lastCol === col) return;
+      lastLine = line.number; lastCol = col;
+      posEl.textContent = `${line.number}, ${col}`;
+    };
+
+    const scheduleTrack = (doc: Text, docChanged: boolean, caret: number): void => {
+      pendingTrack = { doc, docChanged: docChanged || (pendingTrack?.docChanged ?? false), caret };
+      if (trackRaf !== 0) return;
+      trackRaf = requestAnimationFrame(() => {
+        trackRaf = 0;
+        const p = pendingTrack; pendingTrack = null;
+        if (!p) return;
+        writePos(p.doc, p.caret);
+        const cur = liveRef.current;
+        if (p.docChanged) cur.onDraftMeta?.({ ...classifyDoc(p.doc), dirty: true });
+        const slice = p.doc.sliceString(Math.max(0, p.caret - 256), p.caret);
+        const inTrigger = tokenStartsWithTrigger(slice);
+        if (cur.triggers?.menu.getSnapshot().open === true || inTrigger || trackActive) {
+          const fullText = readText();
+          if (cur.triggers && (sync.localDirty || fullText !== sync.lastPublished) && justStartedTrigger(slice, slice.length)) {
+            publishDraft(sync, fullText, cur.actions);
+          }
+          reportTrack(cur.triggers, fullText, p.caret, cur.keyboard?.snapshot ?? cur.state);
+          trackActive = inTrigger || cur.triggers?.menu.getSnapshot().open === true;
+        }
+      });
+    };
+
     const flushAndTrack = (): void => {
       flushDraft();
       const live = liveRef.current;
-      const text = readLatestText();
-      reportTrack(live.triggers, text, caretOffsetRef.current, live.keyboard?.snapshot ?? live.state);
-      track.markActive(true);
+      reportTrack(live.triggers, readText(), caretOffsetRef.current, live.keyboard?.snapshot ?? live.state);
+      trackActive = true;
     };
 
-    const heightLock = createHeightLock({
-      getAutoGrow: () => liveRef.current.autoGrow === true,
-      getBodyEl: () => liveRef.current.bodyRef?.current ?? null,
-      getView: () => viewRef.current,
-    });
-    releaseHeightLockRef.current = () => heightLock.release(true);
-    flushRef.current = flushDraft;
-
-    /** 页面隐藏 / 关窗 / 刷新前兜底：把最后几个字符同步给当前会话。 */
-    const onPageHide = (): void => flushDraft();
-    const onVisibilityChange = (): void => {
-      if (document.visibilityState === 'hidden') flushDraft();
+    // Auto-grow repeat height-lock to avoid per-line host relayout on key-repeat.
+    let lockEl: HTMLDivElement | null = null;
+    let lockMaxH = 0; let lockStepAt = 0; let lockTimer = 0; let lockCustomLB = false;
+    const releaseLock = (scroll = true): void => {
+      if (lockTimer !== 0) { window.clearTimeout(lockTimer); lockTimer = 0; }
+      lockCustomLB = false;
+      const el = lockEl;
+      if (!el) return;
+      lockEl = null; el.style.height = '';
+      if (scroll && viewRef.current) {
+        viewRef.current.dispatch({ effects: EditorView.scrollIntoView(viewRef.current.state.selection.main.head) });
+      }
     };
+    const engageLock = (v: EditorView, growing: boolean, customLB = false): void => {
+      const bodyEl = liveRef.current.autoGrow === true ? liveRef.current.bodyRef?.current ?? null : null;
+      if (!bodyEl) return;
+      if (customLB) lockCustomLB = true;
+      const now = performance.now();
+      if (lockEl !== bodyEl) {
+        const maxRaw = parseFloat(getComputedStyle(bodyEl).maxHeight);
+        lockMaxH = Number.isFinite(maxRaw) && maxRaw > 0 ? maxRaw : window.innerHeight * 0.46;
+        bodyEl.style.height = `${bodyEl.getBoundingClientRect().height}px`;
+        lockEl = bodyEl; lockStepAt = now;
+      } else if (growing && now - lockStepAt >= 200) {
+        const curLocked = parseFloat(bodyEl.style.height) || 0;
+        const desired = Math.min(lockMaxH, Math.max(curLocked, v.scrollDOM.scrollHeight));
+        if (curLocked < lockMaxH - 1 && desired > curLocked + 1) { bodyEl.style.height = `${desired}px`; lockStepAt = now; }
+      }
+      if (lockTimer !== 0) window.clearTimeout(lockTimer);
+      lockTimer = window.setTimeout(() => releaseLock(true), 180);
+    };
+
+    opsRef.current = { flush: flushDraft, markTrack: () => { trackActive = true; }, releaseLock: () => releaseLock(true) };
+    const onPageHide = () => flushDraft();
+    const onVisChange = () => { if (document.visibilityState === 'hidden') flushDraft(); };
     window.addEventListener('pagehide', onPageHide);
-    document.addEventListener('visibilitychange', onVisibilityChange);
+    document.addEventListener('visibilitychange', onVisChange);
 
-    const { onKeydown, onKeyup } = createEditorKeyHandlers({
-      getTriggers: () => liveRef.current.triggers,
-      isComposing: () => composingRef.current,
-      flushDraft,
-      flushAndTrack,
-      onSendGesture: () => liveRef.current.onSendGesture(),
-      heightLock,
-    });
-
-    const hooks = {
-      onKeydown,
-      onKeyup,
-      onLocalChange: (doc: Text): void => {
-        syncState.latestDoc = doc;
-        syncState.localDirty = true;
-        // 实时镜像：O(1) 存不可变 Text 树，重叠挂载读时再按需序列化。
-        rememberEditorDoc(key, doc);
-        scheduleIdlePublish();
-      },
-      onCaret: (doc: Text, docChanged: boolean, caret: number): void => {
-        syncState.latestDoc = doc;
-        caretOffsetRef.current = caret;
-        liveRef.current.onCaretMoved?.(caret);
-        track.schedule(doc, docChanged, caret);
-      },
-      onCompositionChange: (composing: boolean): void => {
-        clearCompositionTimer();
-        if (composing) {
-          composingRef.current = true;
-          return;
+    const hooks: cm.EditorHooks = {
+      onKeydown: (v, e) => {
+        const triggers = liveRef.current.triggers;
+        const composing = composingRef.current || e.isComposing || e.keyCode === 229;
+        if (triggers?.menu.getSnapshot().open === true && (e.key === 'Enter' || e.key === 'Tab')) flushAndTrack();
+        if (arbitrateForMenu(triggers, e, composing)) { e.preventDefault(); return true; }
+        if (composing) return false;
+        if (e.key === ' ' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          const { empty, plain } = classifyDoc(v.state.doc);
+          if (!empty && !plain) { flushAndTrack(); if (adjudicateSpace(triggers)) { e.preventDefault(); return true; } }
         }
-        // compositionend 落在 DOM 变更之后；延一帧避免选词回车误入 send 分支（卸载时可取消）。
-        compositionTimerRef.current = window.setTimeout(() => {
-          compositionTimerRef.current = 0;
-          composingRef.current = false;
-        }, 0);
-      },
-      onFocusChange: (focused: boolean): void => {
-        // 失焦即把草稿交给官方并释放高度锁（切换窗口/其它控件时持久化不滞后）。
-        if (!focused) {
-          heightLock.release(true);
-          flushDraft();
+        const p = loadPrefs();
+        if (matchEvent(p.sendHotkey, e)) { releaseLock(true); flushDraft(); e.preventDefault(); liveRef.current.onSendGesture(); return true; }
+        const customLB = matchEvent(p.lineBreakHotkey, e) && p.lineBreakHotkey !== 'enter';
+        if (e.repeat) {
+          if (customLB || e.key === 'Enter') engageLock(v, true, customLB);
+          else if (e.key === 'Backspace' || e.key === 'Delete') engageLock(v, false);
         }
+        if (customLB) {
+          e.preventDefault();
+          const sel = v.state.selection.main;
+          v.dispatch({ changes: { from: sel.from, to: sel.to, insert: '\n' }, selection: { anchor: sel.from + 1 }, scrollIntoView: true });
+          return true;
+        }
+        return false;
       },
+      onKeyup: (_v, e) => {
+        if (lockEl && (lockCustomLB || /^(Enter|Backspace|Delete)$/.test(e.key) || matchEvent(loadPrefs().lineBreakHotkey, e))) releaseLock(true);
+      },
+      onLocalChange: (doc) => { sync.latestDoc = doc; sync.localDirty = true; cm.rememberEditorDoc(key, doc); scheduleIdle(); },
+      onCaret: (doc, docChanged, caret) => {
+        sync.latestDoc = doc; caretOffsetRef.current = caret;
+        liveRef.current.onCaretMoved?.(caret); scheduleTrack(doc, docChanged, caret);
+      },
+      onCompositionChange: (composing) => {
+        clearComp();
+        if (composing) { composingRef.current = true; return; }
+        compTimerRef.current = window.setTimeout(() => { compTimerRef.current = 0; composingRef.current = false; }, 0);
+      },
+      onFocusChange: (focused) => { if (!focused) { releaseLock(true); flushDraft(); } },
     };
 
-    // ---- 挂载对账：快照 / 实时文档 / 宿主草稿 ----
-    const concurrent = enterEditor(key);
+    const concurrent = cm.enterEditor(key);
     const hostAtMount = props.state?.draft ?? '';
-    const restored = takeEditorSnapshot(key);
-    const liveDoc = readEditorDoc(key);
-    const snapshotDoc = restored === undefined ? undefined : restored.state.doc.toString();
-    const localDoc = concurrent
-      ? (liveDoc ?? snapshotDoc ?? hostAtMount)
-      : (snapshotDoc ?? liveDoc ?? hostAtMount);
-    const detached = takeDetachedHost(key);
-    const staleEcho =
-      detached !== undefined &&
-      Date.now() - detached.at < 300 &&
-      hostAtMount === detached.stale &&
-      detached.stale !== detached.published;
-    const adoptLocal = concurrent || snapshotDoc === undefined || staleEcho;
-    const seedDoc = adoptLocal ? localDoc : hostAtMount;
-    const reuseSnapshot = restored !== undefined && seedDoc === snapshotDoc;
+    const restored = cm.takeEditorSnapshot(key);
+    const liveDoc = cm.readEditorDoc(key);
+    const snapDoc = restored?.state.doc.toString();
+    const localDoc = concurrent ? (liveDoc ?? snapDoc ?? hostAtMount) : (snapDoc ?? liveDoc ?? hostAtMount);
+    const detached = cm.takeDetachedHost(key);
+    const staleEcho = detached !== undefined && Date.now() - detached.at < 300 && hostAtMount === detached.stale && detached.stale !== detached.published;
+    const seedDoc = concurrent || snapDoc === undefined || staleEcho ? localDoc : hostAtMount;
+    const reuseSnap = restored !== undefined && seedDoc === snapDoc;
+
     const view = new EditorView({
-      state:
-        reuseSnapshot && restored !== undefined
-          ? restored.state
-          : createEditorState(
-              createEditorExtensions({
-                lineNumbers: prefs.lineNumbers,
-                fontFamily: prefs.fontFamily,
-                fontSize: prefs.fontSize,
-                placeholder,
-                editable: !locked,
-              }),
-              seedDoc,
-            ),
-      parent: mount,
-      root: shadow,
+      state: reuseSnap ? restored.state : cm.createEditorState(
+        cm.createEditorExtensions({ lineNumbers: prefs.lineNumbers, fontFamily: prefs.fontFamily, fontSize: prefs.fontSize, placeholder, editable: !locked }),
+        seedDoc,
+      ),
+      parent: mount, root: shadow,
     });
-    // 按视图实例绑定 hooks（WeakMap 隔离并发编辑器）。
-    setEditorHooks(view, hooks);
-    const dispose3dCompat = installEditor3dCompat(view, host);
-    if (reuseSnapshot && restored !== undefined) {
-      view.scrollDOM.scrollTop = restored.scrollTop;
-      // 复用快照时同步当前会话的锁定态（离开时可能是另一状态）。
-      setEditorEditable(view, !locked);
-      appliedOptionsRef.current = null;
-    } else {
-      appliedOptionsRef.current = {
-        view,
-        lineNumbers: prefs.lineNumbers,
-        fontFamily: prefs.fontFamily,
-        fontSize: prefs.fontSize,
-        placeholder,
-      };
-    }
-    appliedEditableRef.current = { view, editable: !locked };
-    clearCompositionTimer();
-    composingRef.current = false;
-    const onScroll = (): void => {
-      liveRef.current.onEditorScroll?.();
-    };
+    cm.setEditorHooks(view, hooks);
+    const dispose3d = cm.installEditor3dCompat(view, host);
+    if (reuseSnap) { view.scrollDOM.scrollTop = restored.scrollTop; cm.setEditorEditable(view, !locked); appliedOptsRef.current = null; }
+    else appliedOptsRef.current = { view, sig: `${prefs.lineNumbers}|${prefs.fontFamily}|${prefs.fontSize}|${placeholder}` };
+    appliedEditRef.current = { view, editable: !locked };
+    clearComp(); composingRef.current = false;
+    const onScroll = () => { liveRef.current.onEditorScroll?.(); };
     view.scrollDOM.addEventListener('scroll', onScroll, { passive: true });
     viewRef.current = view;
 
-    // 本地镜像初始化：编辑器文档为准；宿主草稿只作为「已同步」基准。
-    syncState.latestDoc = view.state.doc;
-    syncState.latestText = view.state.doc.toString();
-    syncState.cachedTextDoc = view.state.doc;
-    syncState.localDirty = syncState.latestText !== hostAtMount;
-    track.markActive(false);
-    syncState.lastPublished = hostAtMount;
-    syncState.pendingPublished = [];
-    rememberEditorDoc(key, view.state.doc);
+    const text0 = view.state.doc.toString();
+    Object.assign(sync, {
+      latestDoc: view.state.doc, cachedDoc: view.state.doc, latestText: text0,
+      localDirty: text0 !== hostAtMount, lastPublished: hostAtMount, pending: [],
+      superseded: text0 !== hostAtMount ? hostAtMount : null,
+    });
+    cm.rememberEditorDoc(key, view.state.doc);
+    if (text0 !== hostAtMount) { publishDraft(sync, text0, liveRef.current.actions); scheduleIdle(); }
 
-    // 本地领先：立即补写宿主，并记住被顶掉的旧值——回声到达前的那次对账要忽略它。
-    if (syncState.latestText !== hostAtMount) {
-      syncState.supersededHostDraft = hostAtMount;
-      publishDraftToHost(syncState, syncState.latestText, getActions());
-      // 宿主此刻可能还没就绪（publish 空转）：停手后补一次，保证最终一致。
-      scheduleIdlePublish();
-    } else {
-      syncState.supersededHostDraft = null;
-    }
-
-    // 控制面身份：重叠挂载时旧实例的卸载不得把新实例的控制面清空（见 cleanup）。
-    const ctl: EditorControl = { flush: flushDraft, flushAndTrack, getDraft: readLatestText };
+    const ctl: EditorControl = { flush: flushDraft, flushAndTrack, getDraft: readText };
     if (props.editorCtlRef) props.editorCtlRef.current = ctl;
-    props.onDraftText?.(syncState.latestText);
-    const { empty: initEmpty, plain: initPlain } = classifyDoc(view.state.doc);
-    props.onDraftMeta?.({ empty: initEmpty, plain: initPlain, dirty: false });
-    // 行列指示按恢复后的选区初始化（否则要先动一下才显示真实位置）。
-    const head = view.state.selection.main.head;
-    caretOffsetRef.current = head;
-    track.writePos(view.state.doc, head);
+    props.onDraftText?.(text0);
+    props.onDraftMeta?.({ ...classifyDoc(view.state.doc), dirty: false });
+    caretOffsetRef.current = view.state.selection.main.head;
+    writePos(view.state.doc, caretOffsetRef.current);
     if (autoFocus) view.focus();
 
     return () => {
-      heightLock.release(false);
-      releaseHeightLockRef.current = () => {};
-      markTrackActiveRef.current = () => {};
-      clearCompositionTimer();
-      composingRef.current = false;
+      releaseLock(false);
+      opsRef.current = { flush: noop, markTrack: noop, releaseLock: noop };
+      clearComp(); composingRef.current = false; clearIdle();
       view.scrollDOM.removeEventListener('scroll', onScroll);
       window.removeEventListener('pagehide', onPageHide);
-      document.removeEventListener('visibilitychange', onVisibilityChange);
-      flushRef.current = () => {};
-      clearDraftIdleTimer(syncState);
-      // ---- 收尾不变量：只有「仍是该会话最新文档」的实例才允许回写（O(1) 引用比对） ----
-      const liveDocRef = readEditorDocRef(key);
+      document.removeEventListener('visibilitychange', onVisChange);
+      const liveDocRef = cm.readEditorDocRef(key);
       if (liveDocRef === undefined || liveDocRef === view.state.doc) {
-        const finalText = readLatestText();
-        rememberEditorDoc(key, view.state.doc);
-        // 把本会话最后一版本地草稿写回**本会话**（latestKeyActionsRef），不是新会话。
-        const staleHost = syncState.lastPublished;
+        const finalText = readText();
+        cm.rememberEditorDoc(key, view.state.doc);
+        const staleHost = sync.lastPublished;
         const flushActions = latestKeyActionsRef.current.key === key ? latestKeyActionsRef.current.actions : undefined;
-        if (flushActions && finalText !== syncState.lastPublished) {
-          publishDraftToHost(syncState, finalText, flushActions);
-        }
-        // 记录「宿主应持有 / 写前投影」：同树重挂载的 props 滞后回声据此识别。
-        rememberDetachedHost(key, finalText, staleHost);
-        // 暂存编辑器状态（撤销栈 + 选区 + 文档 + 滚动），下次挂载原样装回。
-        putEditorSnapshot(key, { state: view.state, scrollTop: view.scrollDOM.scrollTop });
+        if (flushActions && finalText !== sync.lastPublished) publishDraft(sync, finalText, flushActions);
+        cm.rememberDetachedHost(key, finalText, staleHost);
+        cm.putEditorSnapshot(key, { state: view.state, scrollTop: view.scrollDOM.scrollTop });
       }
-      if (appliedOptionsRef.current?.view === view) appliedOptionsRef.current = null;
-      if (appliedEditableRef.current?.view === view) appliedEditableRef.current = null;
-      track.cancel();
-      // 重叠挂载时新实例可能已经接管了这两个共享句柄：按身份判断，别清别人的。
-      if (props.editorCtlRef && props.editorCtlRef.current === ctl) props.editorCtlRef.current = null;
+      if (appliedOptsRef.current?.view === view) appliedOptsRef.current = null;
+      if (appliedEditRef.current?.view === view) appliedEditRef.current = null;
+      if (trackRaf !== 0) { cancelAnimationFrame(trackRaf); trackRaf = 0; }
+      pendingTrack = null;
+      if (props.editorCtlRef?.current === ctl) props.editorCtlRef.current = null;
       if (viewRef.current === view) viewRef.current = null;
-      leaveEditor(key);
-      dispose3dCompat();
-      clearEditorHooks(view, hooks);
-      view.destroy();
+      cm.leaveEditor(key); dispose3d(); cm.clearEditorHooks(view, hooks); view.destroy();
     };
-    // key 变化（切会话）= 换一份编辑器，各自历史互不串台。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
 
-  // 脱离自动增高态（如切到手动拖高/侧栏/悬浮）时立刻释放任何进行中的高度锁。
-  useEffect(() => {
-    if (autoGrow !== true) releaseHeightLockRef.current();
-  }, [autoGrow]);
+  useEffect(() => { if (autoGrow !== true) opsRef.current.releaseLock(); }, [autoGrow]);
 
-  // ---- 官方草稿 → 编辑器回写（外部变化：pick / claim / 提交清空 / 会话切换） ----
+  // External hostDraft -> editor minimal diff reconciliation.
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
-    reconcileExternalHostDraft({
-      view,
-      key,
-      hostDraft,
-      state: syncRef.current,
-      flush: () => flushRef.current(),
-      markTrackActive: () => markTrackActiveRef.current(),
-      onDraftText: liveRef.current.onDraftText,
-      onDraftMeta: liveRef.current.onDraftMeta,
-    });
-  }, [hostDraft, key]);
+    const s = syncRef.current;
+    const hasUnsynced = readDraft(s) !== s.lastPublished;
+    if (!hasUnsynced) s.localDirty = false;
+    const pIdx = s.pending.indexOf(hostDraft);
+    if (pIdx !== -1) { s.pending.splice(0, pIdx + 1); s.superseded = null; return; }
+    if (hostDraft === s.lastPublished) { s.superseded = null; return; }
+    const wasSuperseded = hostDraft === s.superseded;
+    s.superseded = null;
+    if (wasSuperseded || hasUnsynced) { if (hasUnsynced) opsRef.current.flush(); return; }
 
-  // ---- 偏好（行号/字体）与占位文案热更新 ----
-  useEffect(() => {
-    const view = viewRef.current;
-    if (!view) return;
-    const dispose = subscribeEditorPrefs(view, placeholder);
-    const opts = currentOptions(placeholder);
-    const prev = appliedOptionsRef.current;
-    if (
-      !prev ||
-      prev.view !== view ||
-      prev.lineNumbers !== opts.lineNumbers ||
-      prev.fontFamily !== opts.fontFamily ||
-      prev.fontSize !== opts.fontSize ||
-      prev.placeholder !== opts.placeholder
+    const current = view.state.doc.toString();
+    s.lastPublished = hostDraft; s.pending = []; s.localDirty = false;
+    if (hostDraft === current) return;
+
+    s.latestText = hostDraft;
+    opsRef.current.markTrack();
+    let prefix = 0;
+    const maxPre = Math.min(current.length, hostDraft.length);
+    while (prefix < maxPre && current.charCodeAt(prefix) === hostDraft.charCodeAt(prefix)) prefix += 1;
+    let suffix = 0;
+    const maxSuf = Math.min(current.length - prefix, hostDraft.length - prefix);
+    while (
+      suffix < maxSuf &&
+      current.charCodeAt(current.length - 1 - suffix) === hostDraft.charCodeAt(hostDraft.length - 1 - suffix)
     ) {
-      appliedOptionsRef.current = { view, ...opts };
-      applyEditorOptions(view, opts);
+      suffix += 1;
+    }
+
+    view.dispatch({
+      annotations: [cm.externalAnnotation.of(true), Transaction.addToHistory.of(false)],
+      changes: { from: prefix, to: current.length - suffix, insert: hostDraft.slice(prefix, hostDraft.length - suffix) },
+      selection: { anchor: Math.max(0, Math.min(hostDraft.length, hostDraft.length - suffix)) },
+      scrollIntoView: true,
+    });
+    s.latestDoc = s.cachedDoc = view.state.doc;
+    cm.rememberEditorDoc(key, view.state.doc);
+    liveRef.current.onDraftText?.(hostDraft);
+    liveRef.current.onDraftMeta?.({ ...classifyDoc(view.state.doc), dirty: true });
+  }, [hostDraft, key, viewRef]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    const dispose = cm.subscribeEditorPrefs(view, placeholder);
+    const p = loadPrefs();
+    const sig = `${p.lineNumbers}|${p.fontFamily}|${p.fontSize}|${placeholder}`;
+    if (appliedOptsRef.current?.view !== view || appliedOptsRef.current.sig !== sig) {
+      appliedOptsRef.current = { view, sig };
+      cm.applyEditorOptions(view, { lineNumbers: p.lineNumbers, fontFamily: p.fontFamily, fontSize: p.fontSize, placeholder });
     }
     return dispose;
   }, [key, placeholder, viewRef]);
 
-  // ---- busy 阶段软锁与 owner disabled（依赖含 key，切到锁定会话时同步锁定新 view） ----
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
-    const nextEditable = !locked;
-    const prev = appliedEditableRef.current;
-    if (prev && prev.view === view && prev.editable === nextEditable) return;
-    appliedEditableRef.current = { view, editable: nextEditable };
-    setEditorEditable(view, nextEditable);
+    const editable = !locked;
+    if (appliedEditRef.current?.view === view && appliedEditRef.current.editable === editable) return;
+    appliedEditRef.current = { view, editable };
+    cm.setEditorEditable(view, editable);
   }, [key, locked, viewRef]);
 
   return (
@@ -443,9 +413,4 @@ export function EditorPane(props: EditorPaneProps): JSX.Element {
       <div className="dci-cm-host" ref={hostRef} />
     </div>
   );
-}
-
-function currentOptions(placeholder: string): { lineNumbers: boolean; fontFamily: string; fontSize: number; placeholder: string } {
-  const prefs = loadPrefs();
-  return { lineNumbers: prefs.lineNumbers, fontFamily: prefs.fontFamily, fontSize: prefs.fontSize, placeholder };
 }
