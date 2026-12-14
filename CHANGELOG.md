@@ -2,6 +2,31 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.6.5] — 2026-12-14（全量架构重构、运行时与无障碍修复及全仓库深度瘦身）
+
+### 修复
+
+- **React Hooks 与跨会话 / 多编辑器隔离**：
+  - 消除 `continuation.ts`、`CodinputBar.tsx`、`sidebar.tsx`、`PermissionMenu.tsx`、`AttachmentsSeat.tsx`、`StatsRow.tsx` 中的条件或异常包裹 Hook 调用，提升静态 selector 并统一会话状态读取。
+  - `cm.ts` 将单槽全局钩子升级为 `WeakMap<EditorView, EditorHooks>`，彻底隔离主输入框与内嵌编辑器并发实例；`EditorPane.tsx` 修复外部 `hostDraft` 回写与会话切换卸载时的 `latestKeyActionsRef` 归属隔离；`CodinputSurface.tsx` 为发送、粘贴、拖拽补齐 `inert || machineBusy` 防护。
+  - `PermissionMenu.tsx` / `permission.ts` 修复跨会话确认弹窗串扰与延迟回写覆盖用户输入；`VoiceActivity.tsx` 在异常或卸载时自动重置活跃状态防止锁定工具栏。
+  - `fonts.ts` 修复数字开头字体名 `FontFace` 引号转义、异步导入 `fontEpoch` 竞态、IndexedDB 事务/句柄清理与大小写覆盖；`slotEntry.tsx` 修复 `token === null` 缓存穿透。
+  - `markdown/` 修复 Windows CRLF 脚注解析、`CALLOUT_KINDS` 原型隔离（`> [!constructor]` 不再异常）、可见脚注编号、单/多行 `$$` 公式边界及用户消息芯片委托点击。
+- **完整生命周期卸载闭环**：`index.tsx` 在 `ctx.effect` 中统一清理样式节点、KaTeX/Mermaid 资源、`storage` 同步监听、悬浮拖拽与 FLIP 过渡、编辑器缓存、权限定时器与诊断钩子（保留 `draggate.install` 既有行为）。
+
+### 优化与重构
+
+- **事件驱动浮层与可访问性（A11y）**：`overlay-host.ts` 与新增 `useAnchoredOverlay.ts` 用 `MutationObserver` / `ResizeObserver` / `subscribeFloatMotion` 替代 60fps 空转 rAF 轮询；补全菜单与设置面板的 ARIA 角色、键盘游走焦点、`RiskConfirmation` 焦点陷阱、`HotkeyRecorder` 捕获阶段 `Escape` 拦截及 `:focus-visible` / `forced-colors` 样式。
+- **性能热路径与纯净状态**：`prefs.ts` 实现零同步 I/O 的纯 `getSnapshot`；优化高度拖拽、悬浮窗缩放、3D 弹簧步进、双栏滚动防回声与 ShadowRoot `CSSStyleSheet` 共享，并以强类型 `draftKind` 替代伪 `draftText`。
+- **深度瘦身与严格类型系统**：升级 `marked` 至 `^16.4.2` 与 `mermaid@12.3.0` 去重；`i18n.ts` 合并中英双表为单 `DICT` 元组表确保键名零漂移；合并冗余微文件为高内聚深模块，全仓库手写代码净删 **53.1%**（`src/` + `scripts/` `22,792 → 10,679` 行）；`tsconfig.json` 启用 `isolatedModules`、`noUnusedLocals`、`noUnusedParameters`、`noImplicitOverride`、`noFallthroughCasesInSwitch`、`verbatimModuleSyntax`，实现全 `src/` **0 `any`**。
+- **构建、契约、验证探针与 CI 加固**：加固 `scripts/build.mjs`（外部 `require` 白名单与 4 MiB 体积预算）、`scripts/check-popup-contract.mjs`（去注释匹配与 B5 Markdown 安全断言）、`scripts/verify/` 进程/临时目录回收及 `.github/workflows/ci.yml`（Node 22、最小权限、并发取消）。
+
+### 质量与验证
+
+- `scripts/test-unit.mjs` 迁移至 `node:test` 并扩充至 **13 组 / 37 项**零依赖单元测试全部通过（覆盖 Markdown、Math、Mermaid、用户消息芯片、四向浮层、快捷键、触发器、字体、槽位缓存、3D/停靠/FLIP、并发多视图、i18n 与构建插件）。
+- `npm run prepublishOnly`（`typecheck` + `test` 37/37 + `check:popup` + `build`）与 `node --check lib/index.js` 全过。
+- `lib/client.js`：`3,528,591 B`（gzip `1,155,584 B` / brotli `966,492 B`），md5 `70311a3600b939a682f78e8ae6bced22`，sha256 `d7a00ad38e5a271ad590be59336988dd24c7b32e227c86abf1f207aee724ce9c`。
+
 ## [0.6.4] — 2026-12-09（自定义字体与字号配置升级，并修复 3D 悬浮行号错位与点击偏移）
 
 ### 新增
