@@ -9,6 +9,8 @@ const BLOCK_SINGLE = /^ {0,3}\$\$[ \t]*([^\n$]+?)[ \t]*\$\$[ \t]*(?:\n|$)/u;
 const BLOCK_MULTI = /^ {0,3}\$\$[ \t]*\n([\s\S]*?)\n {0,3}\$\$[ \t]*(?:\n|$)/u;
 const INLINE_RE = /^\$(?![\s$])((?:\\.|[^$\\\n])+?)(?<!\s)\$(?![\d$])/u;
 
+export const getKatexCss = (): string => (typeof katexCss === 'string' ? katexCss : '');
+
 export function ensureKatexCss(): void {
   if (typeof document === 'undefined' || typeof katexCss !== 'string' || !katexCss) return;
   const existing = document.getElementById(KATEX_STYLE_ID);

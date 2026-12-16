@@ -20,6 +20,27 @@ let queue: Promise<void> = Promise.resolve();
 const MAX_WIDTH_CONFIG = Object.fromEntries(
   'flowchart sequence class state er gantt pie journey gitGraph mindmap timeline'.split(' ').map((k) => [k, { useMaxWidth: true }]),
 );
+const SVG_CACHE_MAX = 32;
+const svgCache = new Map<string, string>();
+const svgCacheKey = (theme: MermaidTheme, source: string): string => `${theme}\0${source}`;
+export function getCachedMermaidSvg(source: string, theme: MermaidTheme = detectHostTheme()): string | undefined {
+  const key = svgCacheKey(theme, source);
+  const hit = svgCache.get(key);
+  if (hit !== undefined) {
+    svgCache.delete(key);
+    svgCache.set(key, hit);
+  }
+  return hit;
+}
+function putCachedMermaidSvg(theme: MermaidTheme, source: string, svg: string): void {
+  const key = svgCacheKey(theme, source);
+  svgCache.delete(key);
+  svgCache.set(key, svg);
+  if (svgCache.size > SVG_CACHE_MAX) {
+    const oldest = svgCache.keys().next().value;
+    if (oldest !== undefined) svgCache.delete(oldest);
+  }
+}
 const enqueue = (task: () => Promise<void>): void => { queue = queue.then(task, task).catch(() => {}); };
 
 async function ensureMermaid(theme: MermaidTheme): Promise<MermaidApi> {
@@ -98,6 +119,7 @@ async function renderInto(element: HTMLElement, attempt = 0): Promise<void> {
     }
     const svg = sanitizeSvg(result.svg ?? '');
     if (!svg) throw new Error('mermaid: empty svg');
+    putCachedMermaidSvg(theme, source, svg);
     element.innerHTML = svg;
     element.setAttribute('data-dci-md-theme', theme);
     element.setAttribute('data-dci-md-state', 'rendered');
@@ -144,6 +166,7 @@ function scheduleThemeSync(): void {
 export function disposeMermaid(): void {
   themeSyncCallbacks.clear();
   stopThemeWatcher();
+  svgCache.clear();
 }
 function retainThemeWatcher(root: HTMLElement, onThemeSync: () => void): () => void {
   const wasEmpty = themeSyncCallbacks.size === 0;
@@ -174,9 +197,26 @@ export function activateMermaid(root: HTMLElement): (() => void) | undefined {
   const nodes = root.querySelectorAll<HTMLElement>('[data-dci-md-mermaid]');
   if (!nodes.length) return undefined;
   let disposed = false;
-  const renderNode = (el: HTMLElement): void => {
-    if (!disposed && el.getAttribute('data-dci-md-state') === 'pending') enqueue(() => (disposed ? Promise.resolve() : renderInto(el)));
+  const hydrateCached = (el: HTMLElement, theme: MermaidTheme): boolean => {
+    const source = decodeBase64Utf8(el.getAttribute('data-dci-md-mermaid') ?? '');
+    const cached = source ? getCachedMermaidSvg(source, theme) : undefined;
+    if (!cached) return false;
+    el.innerHTML = cached;
+    el.setAttribute('data-dci-md-theme', theme);
+    el.setAttribute('data-dci-md-state', 'rendered');
+    return true;
   };
+  const renderNode = (el: HTMLElement): void => {
+    if (disposed || el.getAttribute('data-dci-md-state') !== 'pending') return;
+    if (hydrateCached(el, detectHostTheme())) return;
+    enqueue(() => (disposed ? Promise.resolve() : renderInto(el)));
+  };
+  const currentTheme = detectHostTheme();
+  const pendingNodes: HTMLElement[] = [];
+  for (const node of nodes) {
+    if (node.getAttribute('data-dci-md-state') === 'pending' && hydrateCached(node, currentTheme)) continue;
+    pendingNodes.push(node);
+  }
   let observer: IntersectionObserver | null = null;
   if (typeof IntersectionObserver === 'function') {
     observer = new IntersectionObserver((entries) => {
@@ -186,13 +226,14 @@ export function activateMermaid(root: HTMLElement): (() => void) | undefined {
         renderNode(e.target as HTMLElement);
       }
     }, { rootMargin: '320px 0px' });
-    for (const node of nodes) observer.observe(node);
-  } else for (const node of nodes) renderNode(node);
+    for (const node of pendingNodes) observer.observe(node);
+  } else for (const node of pendingNodes) renderNode(node);
   const release = retainThemeWatcher(root, () => {
     if (disposed) return;
     const nextTheme = detectHostTheme();
     for (const node of root.querySelectorAll<HTMLElement>('[data-dci-md-mermaid][data-dci-md-state="rendered"]')) {
       if (node.getAttribute('data-dci-md-theme') === nextTheme) continue;
+      if (hydrateCached(node, nextTheme)) continue;
       node.setAttribute('data-dci-md-state', 'pending');
       if (observer) observer.observe(node);
       else renderNode(node);

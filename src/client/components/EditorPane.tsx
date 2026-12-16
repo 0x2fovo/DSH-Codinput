@@ -8,7 +8,7 @@ import { Transaction, type Text } from '@codemirror/state';
 import type { ComposerKeyboard, InputState, InputActions, InputTriggerController } from '../host-types';
 import * as cm from '../cm';
 import { adjudicateSpace, arbitrateForMenu, reportTrack } from '../triggers';
-import { loadPrefs } from '../prefs';
+import { loadPrefs, usePref, type CodinputPrefs } from '../prefs';
 import { matchEvent } from '../hotkey';
 import { diagDebug } from '../diag';
 
@@ -38,6 +38,7 @@ export interface EditorPaneProps {
   autoFocus?: boolean;
   disabled?: boolean;
   solo?: boolean;
+  livePreview?: boolean;
   stateKey?: string;
 }
 
@@ -48,6 +49,7 @@ interface DraftSync {
 
 const IDLE_PUBLISH_MS = 500;
 const noop = (): void => {};
+const selectMarkdownMono = (p: CodinputPrefs): boolean => p.markdownMono;
 
 const readDraft = (s: DraftSync): string => {
   if (s.latestDoc !== null && s.cachedDoc !== s.latestDoc) {
@@ -112,6 +114,8 @@ export function EditorPane(props: EditorPaneProps): JSX.Element {
   const opsRef = useRef({ flush: noop, markTrack: noop, releaseLock: noop });
   const appliedOptsRef = useRef<{ view: EditorView; sig: string } | null>(null);
   const appliedEditRef = useRef<{ view: EditorView; editable: boolean } | null>(null);
+  const appliedLiveRef = useRef<{ view: EditorView; live: boolean; mono: boolean } | null>(null);
+  const markdownMono = usePref(selectMarkdownMono);
   const liveRef = useRef(props);
   liveRef.current = props;
 
@@ -278,18 +282,30 @@ export function EditorPane(props: EditorPaneProps): JSX.Element {
     const seedDoc = concurrent || snapDoc === undefined || staleEcho ? localDoc : hostAtMount;
     const reuseSnap = restored !== undefined && seedDoc === snapDoc;
 
+    const live = liveRef.current.livePreview === true;
     const view = new EditorView({
       state: reuseSnap ? restored.state : cm.createEditorState(
-        cm.createEditorExtensions({ lineNumbers: prefs.lineNumbers, fontFamily: prefs.fontFamily, fontSize: prefs.fontSize, placeholder, editable: !locked }),
+        cm.createEditorExtensions({
+          lineNumbers: prefs.lineNumbers, fontFamily: prefs.fontFamily, fontSize: prefs.fontSize,
+          placeholder, editable: !locked, livePreview: live, markdownMono: prefs.markdownMono,
+        }),
         seedDoc,
       ),
       parent: mount, root: shadow,
     });
     cm.setEditorHooks(view, hooks);
     const dispose3d = cm.installEditor3dCompat(view, host);
-    if (reuseSnap) { view.scrollDOM.scrollTop = restored.scrollTop; cm.setEditorEditable(view, !locked); appliedOptsRef.current = null; }
-    else appliedOptsRef.current = { view, sig: `${prefs.lineNumbers}|${prefs.fontFamily}|${prefs.fontSize}|${placeholder}` };
+    if (reuseSnap) {
+      view.scrollDOM.scrollTop = restored.scrollTop;
+      cm.setEditorEditable(view, !locked);
+      cm.setEditorLivePreview(view, live, prefs.markdownMono);
+      appliedOptsRef.current = null;
+    } else {
+      cm.markEditorLivePreview(view, live);
+      appliedOptsRef.current = { view, sig: `${prefs.lineNumbers}|${prefs.fontFamily}|${prefs.fontSize}|${placeholder}` };
+    }
     appliedEditRef.current = { view, editable: !locked };
+    appliedLiveRef.current = { view, live, mono: prefs.markdownMono };
     clearComp(); composingRef.current = false;
     const onScroll = () => { liveRef.current.onEditorScroll?.(); };
     view.scrollDOM.addEventListener('scroll', onScroll, { passive: true });
@@ -331,6 +347,7 @@ export function EditorPane(props: EditorPaneProps): JSX.Element {
       }
       if (appliedOptsRef.current?.view === view) appliedOptsRef.current = null;
       if (appliedEditRef.current?.view === view) appliedEditRef.current = null;
+      if (appliedLiveRef.current?.view === view) appliedLiveRef.current = null;
       if (trackRaf !== 0) { cancelAnimationFrame(trackRaf); trackRaf = 0; }
       pendingTrack = null;
       if (props.editorCtlRef?.current === ctl) props.editorCtlRef.current = null;
@@ -407,6 +424,15 @@ export function EditorPane(props: EditorPaneProps): JSX.Element {
     appliedEditRef.current = { view, editable };
     cm.setEditorEditable(view, editable);
   }, [key, locked, viewRef]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    const live = props.livePreview === true;
+    if (appliedLiveRef.current?.view === view && appliedLiveRef.current.live === live && appliedLiveRef.current.mono === markdownMono) return;
+    appliedLiveRef.current = { view, live, mono: markdownMono };
+    cm.setEditorLivePreview(view, live, markdownMono);
+  }, [key, props.livePreview, markdownMono, viewRef]);
 
   return (
     <div className="dci-editor-wrap" data-solo={solo || undefined}>

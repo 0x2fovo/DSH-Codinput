@@ -11,6 +11,7 @@ import { Annotation, Compartment, EditorState, type Extension, type StateEffect,
 import { loadPrefs, subscribePrefs } from './prefs';
 import { dragHasFiles } from './attachments';
 import { parseCssTransformPlane, parseTransformOrigin, unprojectFloat3dPoint } from './float3d';
+import { livePreviewExtension, livePreviewStyles } from './markdown/live-preview';
 
 const EDITOR_SHADOW_CSS = `:host { display: flex; flex-direction: column; position: relative; min-height: 0; box-sizing: border-box; }
 .dci-cm-mount { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
@@ -29,10 +30,11 @@ const EDITOR_SHADOW_CSS = `:host { display: flex; flex-direction: column; positi
   background: var(--dsh-scrollbar-thumb, color-mix(in srgb, currentColor 18%, transparent)); background-clip: content-box;
 }
 ::-webkit-scrollbar-thumb:hover { background-color: var(--dsh-scrollbar-thumb-hover, color-mix(in srgb, currentColor 26%, transparent)); }
-::-webkit-scrollbar-corner { background: transparent; }`;
+::-webkit-scrollbar-corner { background: transparent; }
+${livePreviewStyles}`;
 
 export interface EditorShadowMount { readonly shadow: ShadowRoot; readonly mount: HTMLDivElement; readonly posEl: HTMLDivElement }
-export interface EditorAppearanceOptions { lineNumbers: boolean; fontFamily: string; fontSize?: number; placeholder: string }
+export interface EditorAppearanceOptions { lineNumbers: boolean; fontFamily: string; fontSize?: number; placeholder: string; livePreview?: boolean; markdownMono?: boolean }
 export interface EditorOptions extends EditorAppearanceOptions { editable: boolean }
 export interface EditorSnapshot { readonly state: EditorState; readonly scrollTop: number }
 export interface DetachedHostDraft { readonly published: string; readonly stale: string; readonly at: number }
@@ -77,8 +79,10 @@ const lineNumbersComp = new Compartment();
 const themeComp = new Compartment();
 const placeholderComp = new Compartment();
 const editableComp = new Compartment();
+const livePreviewComp = new Compartment();
 export const externalAnnotation = Annotation.define<boolean>();
 const hooksByView = new WeakMap<EditorView, EditorHooks>();
+const livePreviewByView = new WeakMap<EditorView, boolean>();
 
 export const setEditorHooks = (view: EditorView, hooks: EditorHooks): void => { hooksByView.set(view, hooks); };
 export const clearEditorHooks = (view: EditorView, hooks: EditorHooks): void => {
@@ -101,6 +105,7 @@ export function createEditorExtensions(o: EditorOptions): Extension[] {
     themeComp.of(baseTheme(o.fontFamily, o.fontSize)),
     placeholderComp.of(cmPlaceholder(o.placeholder)),
     editableComp.of(EditorView.editable.of(o.editable)),
+    livePreviewComp.of(o.livePreview ? livePreviewExtension({ markdownMono: o.markdownMono }) : []),
     keymap.of([...historyKeymap, ...defaultKeymap, indentWithTab]),
     EditorView.updateListener.of((u) => {
       const hooks = hooksByView.get(u.view);
@@ -125,13 +130,26 @@ export function setEditorEditable(view: EditorView, editable: boolean): void {
   view.dispatch({ effects: editableComp.reconfigure(EditorView.editable.of(editable)) });
 }
 
+export function markEditorLivePreview(view: EditorView, enabled: boolean): void {
+  livePreviewByView.set(view, enabled);
+}
+
+export function setEditorLivePreview(view: EditorView, enabled: boolean, markdownMono = loadPrefs().markdownMono): void {
+  livePreviewByView.set(view, enabled);
+  view.dispatch({ effects: livePreviewComp.reconfigure(enabled ? livePreviewExtension({ markdownMono }) : []) });
+}
+
 export function subscribeEditorPrefs(view: EditorView, _placeholder: string): () => void {
-  let { lineNumbers: ln, fontFamily: ff, fontSize: fs } = loadPrefs();
+  let { lineNumbers: ln, fontFamily: ff, fontSize: fs, markdownMono: mm } = loadPrefs();
   return subscribePrefs(() => {
     const p = loadPrefs();
     const effects: StateEffect<unknown>[] = [];
     if (p.lineNumbers !== ln) { ln = p.lineNumbers; effects.push(lineNumbersComp.reconfigure(ln ? lineNumbers() : [])); }
     if (p.fontFamily !== ff || p.fontSize !== fs) { ff = p.fontFamily; fs = p.fontSize; effects.push(themeComp.reconfigure(baseTheme(ff, fs))); }
+    if (p.markdownMono !== mm) {
+      mm = p.markdownMono;
+      if (livePreviewByView.get(view)) effects.push(livePreviewComp.reconfigure(livePreviewExtension({ markdownMono: mm })));
+    }
     if (effects.length > 0) view.dispatch({ effects });
   });
 }

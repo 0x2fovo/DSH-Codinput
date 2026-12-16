@@ -307,10 +307,19 @@ export function CodinputSettingsSection(): JSX.Element {
       ))}
       <Row title={t('set.defaultView')} desc={t('set.defaultViewDesc')}>
         <Selector
-          value={prefs.defaultEdit && prefs.defaultPreview ? 'split' : prefs.defaultPreview ? 'preview' : 'edit'}
+          value={prefs.defaultLive ? 'live' : prefs.defaultEdit && prefs.defaultPreview ? 'split' : prefs.defaultPreview ? 'preview' : 'edit'}
           ariaLabel={t('set.defaultView')}
-          onChange={(v) => update({ defaultEdit: v !== 'preview', defaultPreview: v !== 'edit' })}
-          options={[{ value: 'edit', label: t('head.editOnly') }, { value: 'split', label: t('head.split') }, { value: 'preview', label: t('head.previewOnly') }]}
+          onChange={(v) => update({
+            defaultLive: v === 'live',
+            defaultEdit: v !== 'preview',
+            defaultPreview: v === 'split' || v === 'preview',
+          })}
+          options={[
+            { value: 'edit', label: t('head.editOnly') },
+            { value: 'live', label: t('head.liveOnly') },
+            { value: 'split', label: t('head.split') },
+            { value: 'preview', label: t('head.previewOnly') },
+          ]}
         />
       </Row>
       <Row title={t('set.reset')} desc={t('set.resetAll')}>

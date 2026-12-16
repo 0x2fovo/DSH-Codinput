@@ -8,8 +8,10 @@ type Translator = (key: string, params?: TranslateParams) => string;
 const NS = 'dsh-codinput';
 const DICT = {
   'head.edit': ['编辑', 'Edit'],
+  'head.live': ['实时预览', 'Live preview'],
   'head.preview': ['预览', 'Preview'],
   'head.editOnly': ['仅编辑', 'Edit only'],
+  'head.liveOnly': ['实时预览', 'Live preview'],
   'head.previewOnly': ['仅预览', 'Preview only'],
   'head.split': ['编辑 + 预览', 'Edit + Preview'],
   'editor.placeholder': ['描述你想要构建的内容，/ 调用指令，@ 文件或对话', 'Describe what you want to build — / for commands, @ for files or chats'],

@@ -14,7 +14,7 @@ import { stash, useService } from '../services';
 import { BODY_HEIGHT_MIN, loadPrefs, savePrefs, usePref, type CodinputPrefs } from '../prefs';
 import { addFilesToDraft, bindSessionFilePicker, dragHasFiles } from '../attachments';
 import { clearSessionDiag, diagError, diagSession, diagWindow } from '../diag';
-import { IconEdit, IconEye } from '../icons';
+import { IconEdit, IconEye, IconLive } from '../icons';
 import { t, useT } from '../i18n';
 import { renderMarkdown } from '../markdown';
 import { resolveSubmitMode, useBusyEnterBehavior } from '../submission';
@@ -61,8 +61,9 @@ export function CodinputSurface(props: CodinputSurfaceProps): JSX.Element {
   useT();
   const officialAttachments = useOfficialAttachmentsActive(sessionId);
 
-  const [editOn, setEditOn] = useState(() => { const p = loadPrefs(); return p.defaultEdit || !p.defaultPreview; });
-  const [previewOn, setPreviewOn] = useState(() => loadPrefs().defaultPreview);
+  const [liveOn, setLiveOn] = useState(() => loadPrefs().defaultLive);
+  const [editOn, setEditOn] = useState(() => { const p = loadPrefs(); return p.defaultLive || p.defaultEdit || !p.defaultPreview; });
+  const [previewOn, setPreviewOn] = useState(() => { const p = loadPrefs(); return !p.defaultLive && p.defaultPreview; });
 
   const editorCtlRef = useRef<EditorControl | null>(null);
   const previewOnRef = useRef(previewOn);
@@ -367,14 +368,34 @@ export function CodinputSurface(props: CodinputSurfaceProps): JSX.Element {
         <div className="dci-rip" data-axis="y" data-side="top" onPointerDown={startDrag} onDoubleClick={resetBodyHeight} />
         <div className="dci-accessory">
           <Tooltip label={t('head.edit')} side="top" delayMs={500} portal>
-            <button type="button" className="dci-iconbtn" data-on={editOn} onClick={() => { if (previewOn) setEditOn((v) => !v); }} aria-label={t('head.edit')}>
+            <button
+              type="button" className="dci-iconbtn" data-on={editOn && !liveOn}
+              onClick={() => { if (liveOn) setLiveOn(false); else if (previewOn) setEditOn((v) => !v); }}
+              aria-label={t('head.edit')}
+            >
               <IconEdit size={14} />
+            </button>
+          </Tooltip>
+          <Tooltip label={t('head.live')} side="top" delayMs={500} portal>
+            <button
+              type="button" className="dci-iconbtn" data-on={liveOn}
+              onClick={() => {
+                if (liveOn) { setLiveOn(false); }
+                else { setEditOn(true); setPreviewOn(false); setLiveOn(true); }
+              }}
+              aria-label={t('head.live')}
+            >
+              <IconLive size={14} />
             </button>
           </Tooltip>
           <Tooltip label={t('head.preview')} side="top" delayMs={500} portal>
             <button
               type="button" className="dci-iconbtn" data-on={previewOn}
-              onClick={() => { if (editOn) setPreviewOn((v) => !v); }} aria-label={t('head.preview')}
+              onClick={() => {
+                if (liveOn) { setLiveOn(false); setEditOn(false); setPreviewOn(true); }
+                else if (editOn) setPreviewOn((v) => !v);
+              }}
+              aria-label={t('head.preview')}
             >
               <IconEye size={14} />
             </button>
@@ -391,6 +412,7 @@ export function CodinputSurface(props: CodinputSurfaceProps): JSX.Element {
         />
         <div
           className="dci-body" ref={bodyRef} data-split={editOn && previewOn}
+          data-live={liveOn && !previewOn ? 'true' : undefined}
           data-resized={!side && !isFloat && bodyHeight !== null ? 'true' : undefined}
           onScrollCapture={syncSplitScroll}
           style={!side && !isFloat && bodyHeight !== null
@@ -403,7 +425,7 @@ export function CodinputSurface(props: CodinputSurfaceProps): JSX.Element {
               viewRef={viewRef} editorCtlRef={editorCtlRef} onDraftText={onDraftText} onDraftMeta={onDraftMeta}
               onEditorScroll={onEditorScroll} bodyRef={bodyRef} autoGrow={!side && !isFloat && bodyHeight === null}
               onCaretMoved={caretMoved} disabled={inert || sending} autoFocus={occurrence !== 'embedded'}
-              solo={!previewOn} stateKey={sessionId ?? 'hero'}
+              solo={!previewOn} livePreview={liveOn && !previewOn} stateKey={sessionId ?? 'hero'}
             />
           ) : null}
           {previewOn ? (

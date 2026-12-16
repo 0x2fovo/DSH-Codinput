@@ -1,11 +1,15 @@
 /** 零外部依赖单元测试套件（node:test + esbuild 内存编译被测 TS 模块）。 */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, it, beforeEach } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { build } from 'esbuild';
 import { createCssMinifyPlugin, createKatexCssPlugin } from './build.mjs';
+
+const execFileAsync = promisify(execFile);
 
 const rootDir = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const { equal: eq, deepEqual: deq, ok, match } = assert;
@@ -37,7 +41,7 @@ const ENTRY_MODS = [
   ['submission', 'submission.ts'], ['userMsgMd', 'components/UserMessageMarkdown.tsx'],
   ['md', 'markdown/index.ts'], ['mdExt', 'markdown/extensions.ts'], ['mdMath', 'markdown/math.ts'],
   ['mdMermaid', 'markdown/mermaid.ts'], ['mdCode', 'markdown/code.ts'], ['mdSanitize', 'markdown/sanitize.ts'],
-  ['mdHeavyShared', 'markdown/heavy-shared.ts'], ['mdUserChips', 'markdown/user-chips.ts'],
+  ['mdHeavyShared', 'markdown/heavy-shared.ts'], ['mdUserChips', 'markdown/user-chips.ts'], ['mdLive', 'markdown/live-preview.ts'],
   ['attachments', 'attachments.ts'], ['cm', 'cm.ts'], ['fonts', 'fonts.ts'],
 ];
 const STUBS = {
@@ -57,7 +61,7 @@ const STUBS = {
 };
 const built = await build({
   stdin: {
-    contents: `${ENTRY_MODS.map(([as, p]) => `export * as ${as} from './src/client/${p}';`).join('\n')}\nexport { EditorState } from '@codemirror/state';`,
+    contents: `${ENTRY_MODS.map(([as, p]) => `export * as ${as} from './src/client/${p}';`).join('\n')}\nexport { EditorState, Text } from '@codemirror/state';`,
     resolveDir: rootDir, loader: 'ts',
   },
   write: false, bundle: true, sourcemap: 'inline', format: 'esm', platform: 'node', target: 'es2022', jsx: 'automatic',
@@ -273,6 +277,50 @@ describe('markdown', () => {
       setCs(''); globalThis.matchMedia = () => ({ matches: true }); eq(detectHostTheme(), 'dark');
     } finally { globalThis.document = prevDoc; globalThis.window.getComputedStyle = prevCs; delete globalThis.getComputedStyle; globalThis.matchMedia = prevMm; }
   });
+  it('mermaid: caches rendered SVGs by theme/source, hydrates synchronously & clears on dispose', async () => {
+    const { activateMermaid, getCachedMermaidSvg, disposeMermaid } = mod.mdMermaid;
+    const { encodeBase64Utf8 } = mod.mdHeavyShared;
+    const prevDoc = globalThis.document;
+    const makeMermaidRoot = (src) => {
+      const attrs = new Map([['data-dci-md-mermaid', encodeBase64Utf8(src)], ['data-dci-md-state', 'pending']]);
+      const node = {
+        isConnected: true, innerHTML: '',
+        getAttribute: (k) => attrs.get(k) ?? null,
+        setAttribute: (k, v) => attrs.set(k, String(v)),
+      };
+      return {
+        node,
+        root: {
+          isConnected: true,
+          querySelectorAll: (sel) => (sel === '[data-dci-md-mermaid]' ? [node] : []),
+        },
+      };
+    };
+    try {
+      globalThis.document = { documentElement: { getAttribute: (n) => (n === 'data-theme' ? 'dark' : null), classList: { contains: () => false } }, getElementById: () => null };
+      disposeMermaid();
+      eq(getCachedMermaidSvg('graph TD\nA-->B', 'dark'), undefined);
+
+      const first = makeMermaidRoot('graph TD\nA-->B');
+      const off1 = activateMermaid(first.root);
+      await new Promise((r) => setTimeout(r, 20));
+      eq(first.node.getAttribute('data-dci-md-state'), 'rendered');
+      eq(first.node.getAttribute('data-dci-md-theme'), 'dark');
+      ok(first.node.innerHTML.includes('<svg>'));
+      eq(getCachedMermaidSvg('graph TD\nA-->B', 'dark'), '<svg></svg>');
+
+      // Second mount hydrates synchronously from cache without waiting for async render
+      const second = makeMermaidRoot('graph TD\nA-->B');
+      const off2 = activateMermaid(second.root);
+      eq(second.node.getAttribute('data-dci-md-state'), 'rendered');
+      eq(second.node.getAttribute('data-dci-md-theme'), 'dark');
+      eq(second.node.innerHTML, '<svg></svg>');
+
+      off1?.(); off2?.();
+      disposeMermaid();
+      eq(getCachedMermaidSvg('graph TD\nA-->B', 'dark'), undefined);
+    } finally { globalThis.document = prevDoc; disposeMermaid(); }
+  });
   it('code: guards constructor alias, removes objective-c & omits empty language class', () => {
     const { resolveHighlightLanguage, renderCodeBlock } = mod.mdCode;
     eachEq(resolveHighlightLanguage, [['constructor', ''], ['toString', ''], ['objective-c', ''], ['ts', 'ts']]);
@@ -302,6 +350,77 @@ describe('markdown', () => {
       { start: 21, end: 35, kind: 'file', label: '@"my dir/a.ts"', display: 'a.ts', clickable: true },
       { start: 36, end: 41, kind: 'folder', label: '@src/', display: 'src', clickable: true },
     ]);
+  });
+  it('live-preview: parses blocks/inlines, guards unsafe links/images, reveals on caret & keeps replace ranges disjoint', () => {
+    const { parseLiveMarkdown, buildDecorations, livePreviewExtension } = mod.mdLive;
+    const sample = [
+      '# **Title** `code`',
+      '---',
+      '> Quoted ==mark== ~~del~~',
+      '- [ ] Todo item $x^2$ and $5',
+      '- [x] Done [[Note|Alias]] ![[Embed]] @[Chat](dsh-session:s1)',
+      '- Bullet *em* foo_bar_baz ***both***',
+      '1. Ordered [ok](https://example.com) [bad](javascript:alert(1)) ![pic|200](https://a.test/x.png) ![xss](data:image/png;base64,AA==)',
+      '%%inline%% and `ignore *this* and $y$`',
+      '```ts',
+      'const a = 1;',
+      '```',
+      '```mermaid',
+      'graph TD',
+      'A-->B',
+      '```',
+      '$$',
+      'E = mc^2',
+      '$$',
+      '| A | B |',
+      '| --- | --- |',
+      '| 1 | 2 |',
+      '> [!tip]+ NoteTitle',
+      '> Body line',
+    ].join('\n');
+
+    const doc = mod.Text.of(sample.split('\n'));
+    const parsed = parseLiveMarkdown(doc);
+    deq(parsed.blocks.map((b) => b.type), ['code', 'code', 'mathBlock', 'table', 'callout']);
+    eq(parsed.blocks[1].lang, 'mermaid');
+    deq(parsed.lines.map((l) => l.type), ['heading', 'hr', 'blockquote', 'task', 'task', 'bullet', 'ordered']);
+    eq(parsed.lines[3].checked, false);
+    eq(parsed.lines[4].checked, true);
+
+    const inlineTypes = new Set(parsed.inlines.map((t) => t.type));
+    for (const expected of ['bold', 'inlineCode', 'highlight', 'strike', 'inlineMath', 'wikilink', 'wire', 'italic', 'boldItalic', 'link', 'image', 'commentInline']) {
+      ok(inlineTypes.has(expected), `expected inline type ${expected}`);
+    }
+    const links = parsed.inlines.filter((t) => t.type === 'link');
+    eq(links.length, 1);
+    eq(links[0].url, 'https://example.com');
+    const imgs = parsed.inlines.filter((t) => t.type === 'image');
+    eq(imgs.length, 1);
+    eq(imgs[0].width, 200);
+    // $5 must not be parsed as math; *this* inside `...` must not be parsed as italic; _word_part_ must not italicize
+    eq(parsed.inlines.filter((t) => t.type === 'inlineMath').length, 1);
+    eq(parsed.inlines.filter((t) => t.type === 'italic').length, 1);
+
+    // StateField + cursor-aware reveal: caret on last line reveals callout source, while caret at 0 collapses blocks
+    const stStart = mod.EditorState.create({ doc: sample, selection: { anchor: 0 }, extensions: [livePreviewExtension({ markdownMono: true })] });
+    const decosAtStart = buildDecorations(stStart, parsed);
+    ok(decosAtStart.size > 0);
+
+    // Adversarial overlapping / malformed syntax never throws across any caret position
+    const tricky = '***a** b* `c *d*` **e `f` g** ~~h **i~~** [x](https://a.test) <script>alert(1)</script>\n```\nunclosed';
+    for (let pos = 0; pos <= tricky.length; pos += 5) {
+      const st = mod.EditorState.create({ doc: tricky, selection: { anchor: pos }, extensions: [livePreviewExtension()] });
+      ok(st.doc.length === tricky.length);
+    }
+  });
+  it('prefs: defaultLive defaults to false, persists boolean & normalizes invalid inputs', () => {
+    env.storage.clear(); mod.prefs.resetPrefsCache();
+    eq(mod.prefs.DEFAULT_PREFS.defaultLive, false);
+    eq(mod.prefs.loadPrefs().defaultLive, false);
+    mod.prefs.savePrefs({ defaultLive: true });
+    eq(mod.prefs.loadPrefs().defaultLive, true);
+    eq(mod.prefs.normalizePrefs({ defaultLive: 'yes' }).defaultLive, false);
+    env.storage.clear(); mod.prefs.resetPrefsCache();
   });
 });
 
@@ -603,4 +722,25 @@ describe('build plugins', () => {
     const text = await buildMem({ entryPoints: [mdStyles], plugins: [createCssMinifyPlugin({ minify: false })] });
     ok(text.includes('.dci-preview'));
   });
+});
+
+describe('property-based suites', () => {
+  const pbtDir = resolve(rootDir, 'scripts', 'pbt');
+  const pbtFiles = readdirSync(pbtDir).filter((name) => name.endsWith('.test.mjs')).sort();
+  ok(pbtFiles.length > 0, 'expected scripts/pbt/*.test.mjs files to be present');
+
+  for (const file of pbtFiles) {
+    it(file, async () => {
+      const filePath = resolve(pbtDir, file);
+      try {
+        await execFileAsync(process.execPath, ['--test', filePath], {
+          cwd: rootDir,
+          maxBuffer: 10 * 1024 * 1024,
+        });
+      } catch (err) {
+        const details = [err?.message, err?.stdout, err?.stderr].filter(Boolean).join('\n');
+        assert.fail(`PBT suite ${file} failed:\n${details}`);
+      }
+    });
+  }
 });

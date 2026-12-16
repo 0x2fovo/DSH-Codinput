@@ -15,7 +15,7 @@ export type CodinputMode = 'normal' | 'float' | 'side';
 export interface CodinputPrefs {
   enabled: boolean; userMarkdown: boolean; lineNumbers: boolean; markdownMono: boolean;
   fontFamily: string; fontSize: number; sendHotkey: Hotkey; lineBreakHotkey: Hotkey;
-  defaultEdit: boolean; defaultPreview: boolean; composerBodyHeight: number | null;
+  defaultEdit: boolean; defaultPreview: boolean; defaultLive: boolean; composerBodyHeight: number | null;
   mode: CodinputMode; float3d: boolean;
   floatX: number | null; floatY: number | null; floatW: number | null; floatH: number | null;
 }
@@ -24,7 +24,7 @@ export const DEFAULT_PREFS: Readonly<CodinputPrefs> = Object.freeze({
   enabled: true, userMarkdown: true, lineNumbers: true, markdownMono: true,
   fontFamily: DEFAULT_FONT_FAMILY, fontSize: FONT_SIZE_DEFAULT,
   sendHotkey: 'mod+enter', lineBreakHotkey: 'enter',
-  defaultEdit: true, defaultPreview: false, composerBodyHeight: null,
+  defaultEdit: true, defaultPreview: false, defaultLive: false, composerBodyHeight: null,
   mode: 'normal', float3d: false, floatX: null, floatY: null, floatW: null, floatH: null,
 });
 
@@ -32,7 +32,7 @@ const KEY = 'dsh-codinput.prefs.v3';
 const LEGACY_KEY = 'dsh-codinput.prefs.v2';
 const LEGACY_KEYS = ['sendKey', 'lineBreakKey', 'floating'] as const;
 const LEGACY_MOD_SEND = new Set(['mod-enter', 'mod+enter', 'ctrl-enter', 'ctrl+enter']);
-const BOOL_KEYS = ['enabled', 'userMarkdown', 'lineNumbers', 'markdownMono', 'float3d'] as const;
+const BOOL_KEYS = ['enabled', 'userMarkdown', 'lineNumbers', 'markdownMono', 'float3d', 'defaultLive'] as const;
 
 export const BODY_HEIGHT_MIN = 30;
 const emitter = createEmitter('prefs');

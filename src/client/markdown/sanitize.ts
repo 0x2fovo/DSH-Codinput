@@ -49,9 +49,23 @@ export function sanitizeMarkdown(html: string, extras?: SanitizeExtras): string 
   return DOMPurify.sanitize(html, opts);
 }
 const SVG_OPTIONS: Record<string, unknown> = {
-  USE_PROFILES: { svg: true, svgFilters: true }, FORBID_TAGS: ['script', 'foreignObject'], ALLOWED_URI_REGEXP: ALLOWED_URI,
+  USE_PROFILES: { svg: true, svgFilters: true }, FORBID_TAGS: ['script', 'foreignObject'],
 };
 export function sanitizeSvg(svg: string): string {
   if (!canPurify()) return '';
-  try { return DOMPurify.sanitize(svg, SVG_OPTIONS); } catch { return ''; }
+  try {
+    const clean = DOMPurify.sanitize(svg, SVG_OPTIONS);
+    if (!clean || typeof document === 'undefined' || typeof document.createElement !== 'function') return clean;
+    const tpl = document.createElement('template');
+    tpl.innerHTML = clean;
+    for (const el of tpl.content.querySelectorAll('*')) {
+      for (const attr of [...el.attributes]) {
+        const name = attr.name.toLowerCase();
+        if ((name === 'href' || name === 'xlink:href' || name === 'src') && !isSafeHref(attr.value)) {
+          el.removeAttribute(attr.name);
+        }
+      }
+    }
+    return tpl.innerHTML;
+  } catch { return ''; }
 }
