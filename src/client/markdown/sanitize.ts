@@ -49,8 +49,46 @@ export function sanitizeMarkdown(html: string, extras?: SanitizeExtras): string 
   return DOMPurify.sanitize(html, opts);
 }
 const SVG_OPTIONS: Record<string, unknown> = {
-  USE_PROFILES: { svg: true, svgFilters: true }, FORBID_TAGS: ['script', 'foreignObject'],
+  USE_PROFILES: { svg: true, svgFilters: true },
+  FORBID_TAGS: ['script', 'foreignObject', 'image', 'feImage'],
+  ALLOW_DATA_ATTR: false,
 };
+const SVG_UNSAFE_STYLE_ATTRS = new Set([
+  'style', 'filter', 'clip-path', 'mask', 'fill', 'stroke', 'marker-start', 'marker-mid', 'marker-end',
+]);
+const SVG_UNSAFE_STYLE_VALUE = /@import|expression\s*\(|url\(\s*(?!['"]?#)/iu;
+
+function sanitizeSvgCssText(css: string): string {
+  const cleaned = css
+    .replace(/@import[^;]*(?:;|$)/giu, '')
+    .replace(/expression\s*\(/giu, '')
+    .replace(/url\(\s*(?!['"]?#)[^)]*\)/giu, 'none');
+  const out: string[] = [];
+  let i = 0;
+  while (i < cleaned.length) {
+    const brace = cleaned.indexOf('{', i);
+    if (brace < 0) break;
+    const prelude = cleaned.slice(i, brace).trim();
+    let depth = 1;
+    let j = brace + 1;
+    while (j < cleaned.length && depth > 0) {
+      if (cleaned[j] === '{') depth += 1;
+      else if (cleaned[j] === '}') depth -= 1;
+      j += 1;
+    }
+    if (depth !== 0) break;
+    const body = cleaned.slice(brace + 1, j - 1);
+    if (/^@(?:-\w+-)?keyframes\b/iu.test(prelude)) {
+      out.push(`${prelude} {${body}}`);
+    } else if (!prelude.startsWith('@')) {
+      const scoped = prelude.split(',').map((s) => s.trim()).filter((s) => s.startsWith('#'));
+      if (scoped.length > 0) out.push(`${scoped.join(', ')} {${body}}`);
+    }
+    i = j;
+  }
+  return out.join('\n');
+}
+
 export function sanitizeSvg(svg: string): string {
   if (!canPurify()) return '';
   try {
@@ -59,9 +97,17 @@ export function sanitizeSvg(svg: string): string {
     const tpl = document.createElement('template');
     tpl.innerHTML = clean;
     for (const el of tpl.content.querySelectorAll('*')) {
+      const tag = el.tagName.toLowerCase();
+      if (tag === 'style') {
+        el.textContent = sanitizeSvgCssText(el.textContent ?? '');
+        continue;
+      }
       for (const attr of [...el.attributes]) {
         const name = attr.name.toLowerCase();
-        if ((name === 'href' || name === 'xlink:href' || name === 'src') && !isSafeHref(attr.value)) {
+        if (name === 'href' || name === 'xlink:href' || name === 'src') {
+          const ok = tag === 'use' ? attr.value.trim().startsWith('#') : isSafeHref(attr.value);
+          if (!ok) el.removeAttribute(attr.name);
+        } else if (SVG_UNSAFE_STYLE_ATTRS.has(name) && SVG_UNSAFE_STYLE_VALUE.test(attr.value)) {
           el.removeAttribute(attr.name);
         }
       }

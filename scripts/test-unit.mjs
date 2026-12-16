@@ -309,7 +309,7 @@ describe('markdown', () => {
       ok(first.node.innerHTML.includes('<svg>'));
       eq(getCachedMermaidSvg('graph TD\nA-->B', 'dark'), '<svg></svg>');
 
-      // Second mount hydrates synchronously from cache without waiting for async render
+      // Second & third mounts hydrate synchronously from cache with distinct rewritten IDs
       const second = makeMermaidRoot('graph TD\nA-->B');
       const off2 = activateMermaid(second.root);
       eq(second.node.getAttribute('data-dci-md-state'), 'rendered');
@@ -412,13 +412,51 @@ describe('markdown', () => {
       const st = mod.EditorState.create({ doc: tricky, selection: { anchor: pos }, extensions: [livePreviewExtension()] });
       ok(st.doc.length === tricky.length);
     }
+
+    // Regressions from /interrogate: escapes, nested * runs, unmatched backticks, complex links, comment trailing text, table+callout boundary
+    const pEsc1 = parseLiveMarkdown(mod.Text.of(['*\\*']));
+    eq(pEsc1.inlines.length, 0);
+    const pEsc2 = parseLiveMarkdown(mod.Text.of(['*\\*foo*']));
+    deq(pEsc2.inlines.map((t) => [t.type, t.from, t.to]), [['italic', 0, 7]]);
+    const pEsc3 = parseLiveMarkdown(mod.Text.of(['**\\\\**']));
+    deq(pEsc3.inlines.map((t) => [t.type, t.from, t.to]), [['bold', 0, 6]]);
+
+    for (const nested of ['**bold *italic***', '***bold** italic*', '*italic **bold***']) {
+      const pn = parseLiveMarkdown(mod.Text.of([nested]));
+      const types = new Set(pn.inlines.map((t) => t.type));
+      ok(types.has('bold') && types.has('italic'), `expected bold & italic for ${nested}`);
+    }
+
+    eq(parseLiveMarkdown(mod.Text.of(['``foo`'])).inlines.length, 0);
+    eq(parseLiveMarkdown(mod.Text.of(['```foo``'])).inlines.length, 0);
+
+    const pLinkedImg = parseLiveMarkdown(mod.Text.of(['[![badge](https://example.com/b.svg)](https://example.com)']));
+    deq(pLinkedImg.inlines.map((t) => t.type), ['link', 'image']);
+    eq(pLinkedImg.inlines[0].url, 'https://example.com');
+
+    const pParenUrl = parseLiveMarkdown(mod.Text.of(['[Rust](https://en.wikipedia.org/wiki/Rust_(programming_language))']));
+    eq(pParenUrl.inlines[0].url, 'https://en.wikipedia.org/wiki/Rust_(programming_language)');
+
+    const pFmtLink = parseLiveMarkdown(mod.Text.of(['[**bold** and `code`](https://example.com)']));
+    deq(pFmtLink.inlines.map((t) => t.type), ['link', 'inlineCode', 'bold']);
+
+    const pComment = parseLiveMarkdown(mod.Text.of(['%%', 'secret', '%% visible text']));
+    eq(pComment.blocks[0].type, 'commentBlock');
+    eq(pComment.blocks[0].to, 12);
+
+    const pTableCallout = parseLiveMarkdown(mod.Text.of(['| A | B |', '| --- | --- |', '> [!note] X | Y', '> body']));
+    deq(pTableCallout.blocks.map((b) => [b.type, b.startLine, b.endLine]), [['table', 1, 2], ['callout', 3, 4]]);
   });
-  it('prefs: defaultLive defaults to false, persists boolean & normalizes invalid inputs', () => {
+  it('prefs: defaultLive defaults to false, stays mutually exclusive with defaultPreview & normalizes invalid inputs', () => {
     env.storage.clear(); mod.prefs.resetPrefsCache();
     eq(mod.prefs.DEFAULT_PREFS.defaultLive, false);
     eq(mod.prefs.loadPrefs().defaultLive, false);
     mod.prefs.savePrefs({ defaultLive: true });
-    eq(mod.prefs.loadPrefs().defaultLive, true);
+    deq([mod.prefs.loadPrefs().defaultLive, mod.prefs.loadPrefs().defaultEdit, mod.prefs.loadPrefs().defaultPreview], [true, true, false]);
+    mod.prefs.savePrefs({ defaultEdit: false, defaultPreview: true });
+    deq([mod.prefs.loadPrefs().defaultLive, mod.prefs.loadPrefs().defaultEdit, mod.prefs.loadPrefs().defaultPreview], [false, false, true]);
+    const norm = mod.prefs.normalizePrefs({ defaultLive: true, defaultEdit: false, defaultPreview: true });
+    deq([norm.defaultLive, norm.defaultEdit, norm.defaultPreview], [true, true, false]);
     eq(mod.prefs.normalizePrefs({ defaultLive: 'yes' }).defaultLive, false);
     env.storage.clear(); mod.prefs.resetPrefsCache();
   });

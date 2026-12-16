@@ -8,7 +8,7 @@ import { Transaction, type Text } from '@codemirror/state';
 import type { ComposerKeyboard, InputState, InputActions, InputTriggerController } from '../host-types';
 import * as cm from '../cm';
 import { adjudicateSpace, arbitrateForMenu, reportTrack } from '../triggers';
-import { loadPrefs, usePref, type CodinputPrefs } from '../prefs';
+import { loadPrefs } from '../prefs';
 import { matchEvent } from '../hotkey';
 import { diagDebug } from '../diag';
 
@@ -49,7 +49,6 @@ interface DraftSync {
 
 const IDLE_PUBLISH_MS = 500;
 const noop = (): void => {};
-const selectMarkdownMono = (p: CodinputPrefs): boolean => p.markdownMono;
 
 const readDraft = (s: DraftSync): string => {
   if (s.latestDoc !== null && s.cachedDoc !== s.latestDoc) {
@@ -114,8 +113,7 @@ export function EditorPane(props: EditorPaneProps): JSX.Element {
   const opsRef = useRef({ flush: noop, markTrack: noop, releaseLock: noop });
   const appliedOptsRef = useRef<{ view: EditorView; sig: string } | null>(null);
   const appliedEditRef = useRef<{ view: EditorView; editable: boolean } | null>(null);
-  const appliedLiveRef = useRef<{ view: EditorView; live: boolean; mono: boolean } | null>(null);
-  const markdownMono = usePref(selectMarkdownMono);
+  const appliedLiveRef = useRef<{ view: EditorView; live: boolean } | null>(null);
   const liveRef = useRef(props);
   liveRef.current = props;
 
@@ -301,11 +299,10 @@ export function EditorPane(props: EditorPaneProps): JSX.Element {
       cm.setEditorLivePreview(view, live, prefs.markdownMono);
       appliedOptsRef.current = null;
     } else {
-      cm.markEditorLivePreview(view, live);
       appliedOptsRef.current = { view, sig: `${prefs.lineNumbers}|${prefs.fontFamily}|${prefs.fontSize}|${placeholder}` };
     }
     appliedEditRef.current = { view, editable: !locked };
-    appliedLiveRef.current = { view, live, mono: prefs.markdownMono };
+    appliedLiveRef.current = { view, live };
     clearComp(); composingRef.current = false;
     const onScroll = () => { liveRef.current.onEditorScroll?.(); };
     view.scrollDOM.addEventListener('scroll', onScroll, { passive: true });
@@ -429,10 +426,10 @@ export function EditorPane(props: EditorPaneProps): JSX.Element {
     const view = viewRef.current;
     if (!view) return;
     const live = props.livePreview === true;
-    if (appliedLiveRef.current?.view === view && appliedLiveRef.current.live === live && appliedLiveRef.current.mono === markdownMono) return;
-    appliedLiveRef.current = { view, live, mono: markdownMono };
-    cm.setEditorLivePreview(view, live, markdownMono);
-  }, [key, props.livePreview, markdownMono, viewRef]);
+    if (appliedLiveRef.current?.view === view && appliedLiveRef.current.live === live) return;
+    appliedLiveRef.current = { view, live };
+    cm.setEditorLivePreview(view, live);
+  }, [key, props.livePreview, viewRef]);
 
   return (
     <div className="dci-editor-wrap" data-solo={solo || undefined}>

@@ -110,8 +110,11 @@ export function CodinputSurface(props: CodinputSurfaceProps): JSX.Element {
     if (previewOnRef.current) schedulePreview();
   }, [schedulePreview]);
 
+  const prevHostRef = useRef({ sessionId, hostDraft });
   useEffect(() => {
-    if (editOn) return;
+    const hostChanged = sessionId !== prevHostRef.current.sessionId || hostDraft !== prevHostRef.current.hostDraft;
+    prevHostRef.current = { sessionId, hostDraft };
+    if (editOn || !hostChanged) return;
     draftRef.current = hostDraft;
     setDraftKind((draftKindRef.current = classifyDraftKind(hostDraft)));
     setPreviewDraft(hostDraft);
@@ -392,8 +395,15 @@ export function CodinputSurface(props: CodinputSurfaceProps): JSX.Element {
             <button
               type="button" className="dci-iconbtn" data-on={previewOn}
               onClick={() => {
-                if (liveOn) { setLiveOn(false); setEditOn(false); setPreviewOn(true); }
-                else if (editOn) setPreviewOn((v) => !v);
+                if (liveOn) {
+                  const latest = getLiveDraft();
+                  editorCtlRef.current?.flush();
+                  draftRef.current = latest;
+                  setPreviewDraft(latest);
+                  setLiveOn(false); setEditOn(false); setPreviewOn(true);
+                } else if (editOn) {
+                  setPreviewOn((v) => !v);
+                }
               }}
               aria-label={t('head.preview')}
             >

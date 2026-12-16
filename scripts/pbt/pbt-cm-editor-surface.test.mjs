@@ -1103,8 +1103,8 @@ describe('Live Preview hybrid mode in CodinputSurface', () => {
     const liveMounted = await h.renderReact(
       React.createElement(surface.CodinputSurface, {
         sessionId: 'live-default',
-        state: { draft: '# Hello', attachmentIds: [], phase: 'plain', queue: [] },
-        actions: makeFakeActions('# Hello').actions,
+        state: { draft: '# Hello\n- [ ] Locked item', attachmentIds: [], phase: 'plain', queue: [] },
+        actions: makeFakeActions('# Hello\n- [ ] Locked item').actions,
         useProjection: undefined,
       }),
     );
@@ -1113,6 +1113,43 @@ describe('Live Preview hybrid mode in CodinputSurface', () => {
       const btns = liveMounted.container.querySelectorAll('.dci-accessory .dci-iconbtn');
       assert.equal(btns[1]?.getAttribute('data-on'), 'true');
       assert.equal(liveMounted.container.querySelector('.dci-cm-host')?.shadowRoot?.querySelector('.cm-editor')?.classList.contains('dci-live-preview'), true);
+
+      // 5. Locked / disabled EditorPane disables CheckboxWidget & blocks document mutation
+      await liveMounted.rerender(
+        React.createElement(surface.CodinputSurface, {
+          sessionId: 'live-default',
+          state: { draft: '# Hello\n- [ ] Locked item', attachmentIds: [], phase: 'plain', queue: [] },
+          actions: makeFakeActions('# Hello\n- [ ] Locked item').actions,
+          useProjection: undefined,
+          disabled: true,
+        }),
+      );
+      h.flushRaf();
+      const lockedCb = liveMounted.container.querySelector('.dci-cm-host')?.shadowRoot?.querySelector('input.dci-lp-checkbox');
+      assert.ok(lockedCb);
+      assert.equal(lockedCb.disabled, true);
+      await h.act(async () => { lockedCb.click(); });
+      assert.equal(lockedCb.checked, false);
+
+      // 6. Live-only -> Preview-only preserves unpublished local edit immediately without stale hostDraft overwrite
+      await liveMounted.rerender(
+        React.createElement(surface.CodinputSurface, {
+          sessionId: 'live-default',
+          state: { draft: '# Hello\n- [ ] Locked item', attachmentIds: [], phase: 'plain', queue: [] },
+          actions: makeFakeActions('# Hello\n- [ ] Locked item').actions,
+          useProjection: undefined,
+          disabled: false,
+        }),
+      );
+      h.flushRaf();
+      const unlockedCb = liveMounted.container.querySelector('.dci-cm-host')?.shadowRoot?.querySelector('input.dci-lp-checkbox');
+      assert.equal(unlockedCb?.disabled, false);
+      await h.act(async () => { unlockedCb.click(); });
+      h.flushRaf();
+      const [, , pvBtn] = liveMounted.container.querySelectorAll('.dci-accessory .dci-iconbtn');
+      await h.act(async () => { pvBtn.click(); });
+      const pvCheckbox = liveMounted.container.querySelector('.dci-preview input[type="checkbox"]');
+      assert.equal(pvCheckbox?.checked, true);
     } finally {
       await liveMounted.unmount();
       h.flushRaf();

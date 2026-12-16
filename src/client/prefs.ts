@@ -82,7 +82,13 @@ export function normalizePrefs(input: unknown): CodinputPrefs {
   }
   const edit = readBool(raw['defaultEdit'], DEFAULT_PREFS.defaultEdit);
   const preview = readBool(raw['defaultPreview'], DEFAULT_PREFS.defaultPreview);
-  if (edit || preview) { prefs.defaultEdit = edit; prefs.defaultPreview = preview; }
+  if (prefs.defaultLive) {
+    prefs.defaultEdit = true;
+    prefs.defaultPreview = false;
+  } else if (edit || preview) {
+    prefs.defaultEdit = edit;
+    prefs.defaultPreview = preview;
+  }
   return prefs;
 }
 
@@ -158,8 +164,13 @@ export function loadPrefs(): CodinputPrefs {
   return cachedPrefs;
 }
 
-export const savePrefs = (patch: Partial<CodinputPrefs>): CodinputPrefs =>
-  commitPrefs({ ...loadPrefs(), ...(isRecord(patch) ? patch : {}) }, { dropLegacy: true, notify: true });
+export const savePrefs = (patch: Partial<CodinputPrefs>): CodinputPrefs => {
+  const nextPatch: Record<string, unknown> = isRecord(patch) ? { ...patch } : {};
+  if (('defaultEdit' in nextPatch || 'defaultPreview' in nextPatch) && !('defaultLive' in nextPatch)) {
+    nextPatch['defaultLive'] = false;
+  }
+  return commitPrefs({ ...loadPrefs(), ...nextPatch }, { dropLegacy: true, notify: true });
+};
 export const resetPrefsCache = (): void => { cachedPrefs = null; cachedRaw = undefined; };
 export const syncPrefsFromStorage = (): CodinputPrefs => { resetPrefsCache(); return loadPrefs(); };
 

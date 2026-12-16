@@ -74,10 +74,8 @@ const ORDERED_RE = /^([ \t]*)([0-9]{1,9}[.)])[ \t]+/u;
 const INLINE_MATH_RE = /^\$(?![\s$])((?:\\.|[^$\\\n])+?)(?<!\s)\$(?![\d$])/u;
 const INLINE_COMMENT_RE = /^%%[^\n]*?%%/u;
 const WIRE_RE = /^@\[([^\]\n]+)\]\(dsh-session:[^)\s]+\)/u;
-const IMAGE_RE = /^!\[([^\]\n]*)\]\(([^)\s]+)(?:[ \t]+"[^"\n]*")?\)/u;
 const EMBED_RE = /^!\[\[([^\]\n|]+)(?:\|([^\]\n]+))?\]\]/u;
 const WIKILINK_RE = /^\[\[([^\]\n|]+)(?:\|([^\]\n]+))?\]\]/u;
-const LINK_RE = /^\[([^\]\n]+)\]\(([^)\s]+)(?:[ \t]+"[^"\n]*")?\)/u;
 
 // ---- Pure Markdown Scanner ----
 
@@ -118,6 +116,92 @@ function isInsideRanges(pos: number, len: number, spans: ReadonlyArray<readonly 
   return false;
 }
 
+function matchLinkOrImage(
+  src: string,
+  pos: number,
+  isImage: boolean,
+): { bracketOpen: number; bracketClose: number; end: number; label: string; url: string } | null {
+  const bracketOpen = pos + (isImage ? 1 : 0);
+  if (src.charCodeAt(bracketOpen) !== 91) return null;
+  let depth = 1;
+  let i = bracketOpen + 1;
+  let bracketClose = -1;
+  while (i < src.length) {
+    const ch = src.charCodeAt(i);
+    if (ch === 92) { i += 2; continue; }
+    if (ch === 96) {
+      const code = matchInlineCode(src, i);
+      if (code) { i = code.end; continue; }
+      while (i < src.length && src.charCodeAt(i) === 96) i += 1;
+      continue;
+    }
+    if (ch === 91) depth += 1;
+    else if (ch === 93) {
+      depth -= 1;
+      if (depth === 0) { bracketClose = i; break; }
+    }
+    i += 1;
+  }
+  if (bracketClose < 0 || (!isImage && bracketClose === bracketOpen + 1)) return null;
+  if (src.charCodeAt(bracketClose + 1) !== 40) return null; // (
+
+  let k = bracketClose + 2;
+  while (k < src.length && (src.charCodeAt(k) === 32 || src.charCodeAt(k) === 9)) k += 1;
+  if (k >= src.length) return null;
+
+  let rawUrl = '';
+  let closeParen = -1;
+  if (src.charCodeAt(k) === 60) { // <url>
+    k += 1;
+    const urlStart = k;
+    while (k < src.length && src.charCodeAt(k) !== 62) {
+      if (src.charCodeAt(k) === 92) { k += 2; continue; }
+      k += 1;
+    }
+    if (k >= src.length || src.charCodeAt(k) !== 62) return null;
+    rawUrl = src.slice(urlStart, k);
+    k += 1;
+  } else {
+    const urlStart = k;
+    let parenDepth = 0;
+    while (k < src.length) {
+      const ch = src.charCodeAt(k);
+      if (ch === 92) { k += 2; continue; }
+      if (ch === 40) parenDepth += 1;
+      else if (ch === 41) {
+        if (parenDepth === 0) { closeParen = k; break; }
+        parenDepth -= 1;
+      } else if (ch === 32 || ch === 9) {
+        break;
+      }
+      k += 1;
+    }
+    rawUrl = src.slice(urlStart, k);
+    if (parenDepth !== 0) return null;
+  }
+
+  if (closeParen < 0) {
+    while (k < src.length && (src.charCodeAt(k) === 32 || src.charCodeAt(k) === 9)) k += 1;
+    const q = src.charCodeAt(k);
+    if (q === 34 || q === 39) {
+      k += 1;
+      while (k < src.length && src.charCodeAt(k) !== q) {
+        if (src.charCodeAt(k) === 92) { k += 2; continue; }
+        k += 1;
+      }
+      if (k >= src.length) return null;
+      k += 1;
+      while (k < src.length && (src.charCodeAt(k) === 32 || src.charCodeAt(k) === 9)) k += 1;
+    }
+    if (src.charCodeAt(k) !== 41) return null;
+    closeParen = k;
+  }
+
+  const url = rawUrl.trim();
+  if (!url) return null;
+  return { bracketOpen, bracketClose, end: closeParen + 1, label: src.slice(bracketOpen + 1, bracketClose), url };
+}
+
 function scanFormattingDelim(
   text: string,
   lineFrom: number,
@@ -143,6 +227,13 @@ function scanFormattingDelim(
   const isWordChar = (ch: string): boolean => /[a-zA-Z0-9_]/u.test(ch);
   const isBlocked = (s: number, len: number): boolean =>
     isInsideRanges(s, len, atomicSpans) || isInsideRanges(s, len, usedDelims);
+  const hasUnclaimedChar = (from: number, to: number, ch: string): boolean => {
+    for (let k = from; k < to; k += 1) {
+      if (text.charCodeAt(k) === 92) { k += 1; continue; }
+      if (text.charAt(k) === ch && !isBlocked(k, 1)) return true;
+    }
+    return false;
+  };
 
   for (const { type, delim, wordBoundary } of specs) {
     const dLen = delim.length;
@@ -150,23 +241,37 @@ function scanFormattingDelim(
     while (i <= text.length - dLen * 2 - 1) {
       if (text.charCodeAt(i) === 92) { i += 2; continue; }
       if (!text.startsWith(delim, i) || isBlocked(i, dLen)) { i += 1; continue; }
-      // Avoid matching `**` as `*` when `**` is intact
-      if (dLen === 1 && text.charAt(i + 1) === delim) { i += 2; continue; }
-      if (dLen === 2 && text.charAt(i + 2) === delim[0]) { i += 3; continue; }
+      if (dLen === 1 && text.charAt(i + 1) === delim && !isBlocked(i + 1, 1)) {
+        while (i < text.length && text.charAt(i) === delim && !isBlocked(i, 1)) i += 1;
+        continue;
+      }
+      if (dLen === 2 && text.charAt(i + 2) === delim[0] && !isBlocked(i + 2, 1)) {
+        i += 1;
+        continue;
+      }
       const nextCh = text.charAt(i + dLen);
       if (!nextCh || /\s/u.test(nextCh)) { i += dLen; continue; }
       if (wordBoundary && i > 0 && isWordChar(text.charAt(i - 1))) { i += dLen; continue; }
 
-      let j = i + dLen + 1;
+      let j = i + dLen;
       let closeAt = -1;
       while (j <= text.length - dLen) {
         if (text.charCodeAt(j) === 92) { j += 2; continue; }
-        if (text.startsWith(delim, j) && !isBlocked(j, dLen)) {
+        if (j > i + dLen && text.startsWith(delim, j) && !isBlocked(j, dLen)) {
           const prevCh = text.charAt(j - 1);
           const afterOk = !wordBoundary || j + dLen >= text.length || !isWordChar(text.charAt(j + dLen));
-          const sameCharBefore = dLen === 1 && text.charAt(j - 1) === delim;
-          const sameCharAfter = text.charAt(j + dLen) === delim[0];
-          if (prevCh && !/\s/u.test(prevCh) && afterOk && !sameCharBefore && !sameCharAfter) {
+          const sameCharBefore = dLen === 1 && text.charAt(j - 1) === delim && !isBlocked(j - 1, 1);
+          const sameCharAfter = text.charAt(j + dLen) === delim[0] && !isBlocked(j + dLen, 1);
+          if (
+            dLen === 2 &&
+            delim === '**' &&
+            sameCharAfter &&
+            hasUnclaimedChar(i + dLen, j, '*')
+          ) {
+            j += 1;
+            continue;
+          }
+          if (prevCh && !/\s/u.test(prevCh) && afterOk && !sameCharBefore && (delim === '**' || !sameCharAfter)) {
             closeAt = j;
             break;
           }
@@ -196,6 +301,7 @@ function scanInlineLine(text: string, lineFrom: number, startOffset: number, out
   let pos = startOffset;
 
   while (pos < text.length) {
+    if (isInsideRanges(pos, 1, atomicSpans)) { pos += 1; continue; }
     const ch = text.charCodeAt(pos);
     if (ch === 92) { pos += 2; continue; } // backslash escape
 
@@ -213,6 +319,8 @@ function scanInlineLine(text: string, lineFrom: number, startOffset: number, out
         pos = code.end;
         continue;
       }
+      while (pos < text.length && text.charCodeAt(pos) === 96) pos += 1;
+      continue;
     }
 
     const rest = text.slice(pos);
@@ -265,19 +373,19 @@ function scanInlineLine(text: string, lineFrom: number, startOffset: number, out
           continue;
         }
       } else {
-        const m = IMAGE_RE.exec(rest);
-        if (m && isHttpImageUrl(m[2])) {
-          const parsed = parseImageAlt(m[1]);
-          atomicSpans.push([pos, pos + m[0].length]);
+        const img = matchLinkOrImage(text, pos, true);
+        if (img && isHttpImageUrl(img.url)) {
+          const parsed = parseImageAlt(img.label);
+          atomicSpans.push([pos, img.end]);
           out.push({
             type: 'image',
             from: lineFrom + pos,
-            to: lineFrom + pos + m[0].length,
+            to: lineFrom + img.end,
             alt: parsed.alt,
-            url: m[2].trim(),
+            url: img.url,
             width: parsed.width,
           });
-          pos += m[0].length;
+          pos = img.end;
           continue;
         }
       }
@@ -295,18 +403,18 @@ function scanInlineLine(text: string, lineFrom: number, startOffset: number, out
           continue;
         }
       } else {
-        const m = LINK_RE.exec(rest);
-        if (m && isSafeHref(m[2])) {
-          atomicSpans.push([pos, pos + m[0].length]);
+        const link = matchLinkOrImage(text, pos, false);
+        if (link && isSafeHref(link.url)) {
+          atomicSpans.push([pos, link.bracketOpen + 1], [link.bracketClose, link.end]);
           out.push({
             type: 'link',
             from: lineFrom + pos,
-            to: lineFrom + pos + m[0].length,
-            openBracketTo: lineFrom + pos + 1,
-            closeBracketFrom: lineFrom + pos + 1 + m[1].length,
-            url: m[2].trim(),
+            to: lineFrom + link.end,
+            openBracketTo: lineFrom + link.bracketOpen + 1,
+            closeBracketFrom: lineFrom + link.bracketClose,
+            url: link.url,
           });
-          pos += m[0].length;
+          pos = link.bracketOpen + 1;
           continue;
         }
       }
@@ -406,18 +514,23 @@ export function parseLiveMarkdown(doc: Text): ParsedDoc {
     const commentOpen = /^ {0,3}%%/u.exec(text);
     if (commentOpen && !text.slice(commentOpen[0].length).includes('%%')) {
       let closeLn = -1;
+      let closeIdx = -1;
       for (let k = ln + 1; k <= totalLines; k += 1) {
-        if (doc.line(k).text.includes('%%')) { closeLn = k; break; }
+        const idx = doc.line(k).text.indexOf('%%');
+        if (idx >= 0) { closeLn = k; closeIdx = idx; break; }
       }
       if (closeLn !== -1) {
+        const closeLineObj = doc.line(closeLn);
+        const fullLine = closeLineObj.text.slice(closeIdx + 2).trim() === '';
         blocks.push({
           type: 'commentBlock',
           from: lineObj.from,
-          to: doc.line(closeLn).to,
+          to: fullLine ? closeLineObj.to : closeLineObj.from + closeIdx + 2,
           startLine: ln,
           endLine: closeLn,
         });
         for (let k = ln; k <= closeLn; k += 1) coveredLines.add(k);
+        if (!fullLine) scanInlineLine(closeLineObj.text, closeLineObj.from, closeIdx + 2, inlines);
         ln = closeLn + 1;
         continue;
       }
@@ -454,7 +567,7 @@ export function parseLiveMarkdown(doc: Text): ParsedDoc {
         const rows: string[] = [text, nextText];
         for (let k = ln + 2; k <= totalLines; k += 1) {
           const rowText = doc.line(k).text;
-          if (!rowText.trim() || !rowText.includes('|') || FENCE_OPEN_RE.test(rowText) || HEADING_RE.test(rowText) || MATH_FENCE_RE.test(rowText)) {
+          if (!rowText.trim() || !rowText.includes('|') || QUOTE_CONT_RE.test(rowText) || FENCE_OPEN_RE.test(rowText) || HEADING_RE.test(rowText) || MATH_FENCE_RE.test(rowText)) {
             break;
           }
           rows.push(rowText);
@@ -779,7 +892,12 @@ class MathWidget extends WidgetType {
 }
 
 class CheckboxWidget extends WidgetType {
-  constructor(readonly checked: boolean, readonly bracketFrom: number, readonly bracketTo: number) {
+  constructor(
+    readonly checked: boolean,
+    readonly bracketFrom: number,
+    readonly bracketTo: number,
+    readonly enabled: boolean,
+  ) {
     super();
   }
 
@@ -788,7 +906,8 @@ class CheckboxWidget extends WidgetType {
       other instanceof CheckboxWidget &&
       other.checked === this.checked &&
       other.bracketFrom === this.bracketFrom &&
-      other.bracketTo === this.bracketTo
+      other.bracketTo === this.bracketTo &&
+      other.enabled === this.enabled
     );
   }
 
@@ -799,11 +918,13 @@ class CheckboxWidget extends WidgetType {
     input.type = 'checkbox';
     input.className = 'dci-lp-checkbox';
     input.checked = this.checked;
+    input.disabled = !this.enabled;
     input.setAttribute('aria-label', this.checked ? 'Completed task' : 'Incomplete task');
     input.addEventListener('mousedown', (e) => { e.preventDefault(); });
     input.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
+      if (!view.state.facet(EditorView.editable) || view.state.readOnly) return;
       const next = this.checked ? '[ ]' : '[x]';
       const cur = view.state.doc.sliceString(this.bracketFrom, this.bracketTo);
       if (cur === '[ ]' || cur === '[x]' || cur === '[X]') {
@@ -992,10 +1113,13 @@ const decoHeadingLines = [
 
 interface RawDeco { from: number; to: number; deco: Decoration; replace?: boolean }
 
+const isEditorEditable = (state: EditorState): boolean => state.facet(EditorView.editable) && !state.readOnly;
+
 export function buildDecorations(state: EditorState, parsed: ParsedDoc): DecorationSet {
   const doc = state.doc;
   const ranges = state.selection.ranges;
   const activeLines = getActiveLines(doc, ranges);
+  const editable = isEditorEditable(state);
   const raw: RawDeco[] = [];
 
   const pushReplace = (from: number, to: number, deco: Decoration) => {
@@ -1030,7 +1154,8 @@ export function buildDecorations(state: EditorState, parsed: ParsedDoc): Decorat
           Decoration.replace({ widget: new HtmlBlockWidget(b.type, b.markdown, '', b.from), block: true }),
         );
       } else if (b.type === 'commentBlock') {
-        pushReplace(b.from, b.to, Decoration.replace({ widget: new CommentWidget(true, b.from), block: true }));
+        const fullLine = b.to === doc.line(b.endLine).to;
+        pushReplace(b.from, b.to, Decoration.replace({ widget: new CommentWidget(fullLine, b.from), block: fullLine }));
       }
     } else {
       for (let ln = b.startLine; ln <= b.endLine; ln += 1) {
@@ -1069,7 +1194,11 @@ export function buildDecorations(state: EditorState, parsed: ParsedDoc): Decorat
       if (touchPrefix) {
         pushMark(l.indentEnd, l.prefixTo, decoSyntax);
       } else {
-        pushReplace(l.indentEnd, l.prefixTo, Decoration.replace({ widget: new CheckboxWidget(l.checked, l.bracketFrom, l.bracketTo) }));
+        pushReplace(
+          l.indentEnd,
+          l.prefixTo,
+          Decoration.replace({ widget: new CheckboxWidget(l.checked, l.bracketFrom, l.bracketTo, editable) }),
+        );
       }
       if (l.checked) pushMark(l.prefixTo, l.to, decoTaskDone);
     } else if (l.type === 'bullet') {
@@ -1177,6 +1306,7 @@ export function buildDecorations(state: EditorState, parsed: ParsedDoc): Decorat
 interface LivePreviewState {
   parsed: ParsedDoc;
   sig: string;
+  editable: boolean;
   decorations: DecorationSet;
 }
 
@@ -1186,15 +1316,17 @@ const livePreviewField = StateField.define<LivePreviewState>({
     return {
       parsed,
       sig: selectionSignature(state.doc, parsed, state.selection.ranges),
+      editable: isEditorEditable(state),
       decorations: buildDecorations(state, parsed),
     };
   },
   update(prev, tr) {
-    if (!tr.docChanged && !tr.selection) return prev;
+    const editable = isEditorEditable(tr.state);
+    if (!tr.docChanged && !tr.selection && editable === prev.editable) return prev;
     const parsed = tr.docChanged ? parseLiveMarkdown(tr.state.doc) : prev.parsed;
     const sig = selectionSignature(tr.state.doc, parsed, tr.state.selection.ranges);
-    if (!tr.docChanged && sig === prev.sig) return prev;
-    return { parsed, sig, decorations: buildDecorations(tr.state, parsed) };
+    if (!tr.docChanged && sig === prev.sig && editable === prev.editable) return prev;
+    return { parsed, sig, editable, decorations: buildDecorations(tr.state, parsed) };
   },
   provide: (f) => EditorView.decorations.from(f, (s) => s.decorations),
 });
@@ -1309,6 +1441,9 @@ ${heavyMarkdownStyles}
 .cm-editor.dci-live-preview .dci-lp-checkbox {
   width: 14px; height: 14px; margin: 0; cursor: pointer;
   accent-color: var(--dsw-alias-state-business-primary, currentColor);
+}
+.cm-editor.dci-live-preview .dci-lp-checkbox:disabled {
+  cursor: default; opacity: 0.6;
 }
 .cm-editor.dci-live-preview .dci-lp-task-done {
   text-decoration: line-through;

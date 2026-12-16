@@ -157,31 +157,43 @@ describe('markdown & security PBTs (BUG-16..BUG-22)', () => {
       { numRuns: PBT_DOM_RUNS },
     );
 
-    // 4. sanitizeSvg removes <script>, <foreignObject>, on* handlers, and unsafe URIs while preserving SVG geometry
+    // 4. sanitizeSvg removes <script>, <foreignObject>, <image>, <feImage>, data-*, external CSS/urls, on* handlers, and unsafe URIs while preserving SVG geometry
     fc.assert(
       fc.property(alnumStr(1, 10), badAttrNameArb, unsafeHrefArb, (label, evAttr, badUri) => {
         const dirtySvg =
           `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100" width="100%" ${evAttr}="alert(1)">` +
+          `<style>@import url("https://evil.example/a.css"); body { display: none; } #m1 rect { fill: #333; }</style>` +
           `<script>alert("${label}")</script>` +
           `<foreignObject width="100" height="50"><div>${label}</div></foreignObject>` +
+          `<image href="https://evil.example/track.png" width="10" height="10"/>` +
+          `<filter id="f"><feImage href="https://evil.example/track2.png"/></filter>` +
           `<a href="${badUri}"><text x="0" y="10">${label}</text></a>` +
-          `<g transform="translate(40, 20)"><rect width="80" height="30"/><path d="M0 0 L10 10" marker-end="url(#arrow)"/></g>` +
+          `<g data-dci-wire="spoof" data-dci-wikilink="injected" data-evil="1" transform="translate(40, 20)">` +
+          `<rect width="80" height="30" style="background-image:url(https://evil.example/leak)" filter="url(https://evil.example/f.svg#x)"/>` +
+          `<path d="M0 0 L10 10" marker-end="url(#arrow)"/></g>` +
           `<rect width="10" height="10" ${evAttr}="alert(2)"/>` +
           `</svg>`;
         const cleanSvg = sanitizeSvg(dirtySvg);
         const doc = parseHtml(cleanSvg);
 
-        eq(doc.querySelectorAll('script, foreignObject, foreignobject').length, 0);
+        eq(doc.querySelectorAll('script, foreignObject, foreignobject, image, feImage, feimage').length, 0);
         const svgEl = doc.querySelector('svg');
         eq(svgEl?.getAttribute('viewBox'), '0 0 200 100');
         eq(svgEl?.getAttribute('width'), '100%');
         eq(doc.querySelector('g')?.getAttribute('transform'), 'translate(40, 20)');
         eq(doc.querySelector('path')?.getAttribute('d'), 'M0 0 L10 10');
         eq(doc.querySelector('path')?.getAttribute('marker-end'), 'url(#arrow)');
-        eq(doc.querySelector('g rect')?.getAttribute('height'), '30');
+        const rectEl = doc.querySelector('g rect');
+        eq(rectEl?.getAttribute('height'), '30');
+        eq(rectEl?.getAttribute('style'), null);
+        eq(rectEl?.getAttribute('filter'), null);
+        const styleText = doc.querySelector('style')?.textContent ?? '';
+        ok(!styleText.includes('@import') && !styleText.includes('body'), 'global CSS or @import leaked');
+        ok(styleText.includes('#m1 rect'), 'scoped #id CSS rule stripped');
         for (const el of doc.body.querySelectorAll('*')) {
           for (const attr of [...el.attributes]) {
             ok(!attr.name.startsWith('on'), `SVG leaked event attr ${attr.name}`);
+            ok(!attr.name.startsWith('data-'), `SVG leaked wildcard data-* attr ${attr.name}`);
             if ((attr.name === 'href' || attr.name === 'xlink:href' || attr.name === 'src') && attr.value) {
               eq(isSafeHref(attr.value), true);
             }

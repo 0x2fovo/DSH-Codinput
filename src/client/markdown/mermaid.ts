@@ -20,10 +20,11 @@ let queue: Promise<void> = Promise.resolve();
 const MAX_WIDTH_CONFIG = Object.fromEntries(
   'flowchart sequence class state er gantt pie journey gitGraph mindmap timeline'.split(' ').map((k) => [k, { useMaxWidth: true }]),
 );
+interface CachedMermaidSvg { svg: string; id: string }
 const SVG_CACHE_MAX = 32;
-const svgCache = new Map<string, string>();
+const svgCache = new Map<string, CachedMermaidSvg>();
 const svgCacheKey = (theme: MermaidTheme, source: string): string => `${theme}\0${source}`;
-export function getCachedMermaidSvg(source: string, theme: MermaidTheme = detectHostTheme()): string | undefined {
+function getCachedMermaidEntry(source: string, theme: MermaidTheme): CachedMermaidSvg | undefined {
   const key = svgCacheKey(theme, source);
   const hit = svgCache.get(key);
   if (hit !== undefined) {
@@ -32,10 +33,13 @@ export function getCachedMermaidSvg(source: string, theme: MermaidTheme = detect
   }
   return hit;
 }
-function putCachedMermaidSvg(theme: MermaidTheme, source: string, svg: string): void {
+export function getCachedMermaidSvg(source: string, theme: MermaidTheme = detectHostTheme()): string | undefined {
+  return getCachedMermaidEntry(source, theme)?.svg;
+}
+function putCachedMermaidSvg(theme: MermaidTheme, source: string, svg: string, id: string): void {
   const key = svgCacheKey(theme, source);
   svgCache.delete(key);
-  svgCache.set(key, svg);
+  svgCache.set(key, { svg, id });
   if (svgCache.size > SVG_CACHE_MAX) {
     const oldest = svgCache.keys().next().value;
     if (oldest !== undefined) svgCache.delete(oldest);
@@ -102,8 +106,8 @@ const errorMarkup = (source: string, error: unknown): string =>
   `<div class="dci-md-mermaid-error-msg">${escapeHtml(error instanceof Error ? error.message : String(error))}</div>` +
   `<pre class="dci-md-pre"><code>${escapeHtml(source)}</code></pre></div>`;
 
-async function renderInto(element: HTMLElement, attempt = 0): Promise<void> {
-  if (!element.isConnected) return;
+async function renderInto(element: HTMLElement, isCancelled: () => boolean, attempt = 0): Promise<void> {
+  if (isCancelled() || !element.isConnected) return;
   const source = decodeBase64Utf8(element.getAttribute('data-dci-md-mermaid') ?? '');
   const id = `dci-md-mermaid-${(++renderSeq).toString(36)}`;
   try {
@@ -111,21 +115,21 @@ async function renderInto(element: HTMLElement, attempt = 0): Promise<void> {
     element.setAttribute('data-dci-md-state', 'rendering');
     const theme = detectHostTheme();
     const result = await (await ensureMermaid(theme)).render(id, source);
-    if (!element.isConnected) return;
+    if (isCancelled() || !element.isConnected) return;
     if (detectHostTheme() !== theme && attempt < 2) {
       element.setAttribute('data-dci-md-state', 'pending');
-      enqueue(() => renderInto(element, attempt + 1));
+      enqueue(() => (isCancelled() ? Promise.resolve() : renderInto(element, isCancelled, attempt + 1)));
       return;
     }
     const svg = sanitizeSvg(result.svg ?? '');
     if (!svg) throw new Error('mermaid: empty svg');
-    putCachedMermaidSvg(theme, source, svg);
+    putCachedMermaidSvg(theme, source, svg, id);
     element.innerHTML = svg;
     element.setAttribute('data-dci-md-theme', theme);
     element.setAttribute('data-dci-md-state', 'rendered');
     try { result.bindFunctions?.(element); } catch { /* ignore */ }
   } catch (error) {
-    if (!element.isConnected) return;
+    if (isCancelled() || !element.isConnected) return;
     element.setAttribute('data-dci-md-state', 'error');
     element.innerHTML = errorMarkup(source, error);
   } finally {
@@ -197,11 +201,17 @@ export function activateMermaid(root: HTMLElement): (() => void) | undefined {
   const nodes = root.querySelectorAll<HTMLElement>('[data-dci-md-mermaid]');
   if (!nodes.length) return undefined;
   let disposed = false;
+  const deferredTimers = new Set<number>();
+  const isCancelled = (): boolean => disposed;
   const hydrateCached = (el: HTMLElement, theme: MermaidTheme): boolean => {
     const source = decodeBase64Utf8(el.getAttribute('data-dci-md-mermaid') ?? '');
-    const cached = source ? getCachedMermaidSvg(source, theme) : undefined;
-    if (!cached) return false;
-    el.innerHTML = cached;
+    const entry = source ? getCachedMermaidEntry(source, theme) : undefined;
+    if (!entry) return false;
+    const nextId = `dci-md-mermaid-${(++renderSeq).toString(36)}`;
+    const html = entry.id && entry.svg.includes(entry.id)
+      ? entry.svg.replace(new RegExp(`${entry.id}(?![0-9a-z])`, 'g'), nextId)
+      : entry.svg;
+    el.innerHTML = html;
     el.setAttribute('data-dci-md-theme', theme);
     el.setAttribute('data-dci-md-state', 'rendered');
     return true;
@@ -209,7 +219,7 @@ export function activateMermaid(root: HTMLElement): (() => void) | undefined {
   const renderNode = (el: HTMLElement): void => {
     if (disposed || el.getAttribute('data-dci-md-state') !== 'pending') return;
     if (hydrateCached(el, detectHostTheme())) return;
-    enqueue(() => (disposed ? Promise.resolve() : renderInto(el)));
+    enqueue(() => (disposed ? Promise.resolve() : renderInto(el, isCancelled)));
   };
   const currentTheme = detectHostTheme();
   const pendingNodes: HTMLElement[] = [];
@@ -227,7 +237,19 @@ export function activateMermaid(root: HTMLElement): (() => void) | undefined {
       }
     }, { rootMargin: '320px 0px' });
     for (const node of pendingNodes) observer.observe(node);
-  } else for (const node of pendingNodes) renderNode(node);
+  } else {
+    for (const node of pendingNodes) {
+      if (node.isConnected) {
+        renderNode(node);
+      } else {
+        const tid = window.setTimeout(() => {
+          deferredTimers.delete(tid);
+          if (!disposed) renderNode(node);
+        }, 0);
+        deferredTimers.add(tid);
+      }
+    }
+  }
   const release = retainThemeWatcher(root, () => {
     if (disposed) return;
     const nextTheme = detectHostTheme();
@@ -241,6 +263,8 @@ export function activateMermaid(root: HTMLElement): (() => void) | undefined {
   });
   return () => {
     disposed = true;
+    for (const tid of deferredTimers) window.clearTimeout(tid);
+    deferredTimers.clear();
     observer?.disconnect();
     release();
   };
