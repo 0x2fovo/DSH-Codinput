@@ -166,22 +166,46 @@ describe('slotEntry', () => {
     eachEq(isRenderableComponent, [[A, true], [{ $$typeof: Symbol.for('react.memo') }, true], [{ $$typeof: Symbol.for('react.element') }, false]]);
     deq(kitFromBarProps({ variant: 'composer', disabled: true, occurrence: 'main', retry: () => {}, registerFileIntake: () => () => {}, sessionId: 's1', useTabInfo: () => {} }, ['useTabInfo']), { sessionId: 's1' });
   });
-  it('renderChildSlot picks a keyed pane by entryKey and returns fallback when no entry owns the key', () => {
-    const { renderChildSlot } = mod.slotEntry;
-    const Other = () => null, TeamPane = () => null;
+  it('renderChildSlot picks a keyed pane by entryKey, isolates keys, handles inject failures & skips missing/invalid keys', () => {
+    const { renderChildSlot, EntryBoundary } = mod.slotEntry;
+    const Keyless = () => null, Other = () => null, TeamPane = () => null, IdPane = () => null, FailPane = () => null;
     const entries = [
+      null,
+      0,
+      { component: {}, options: { key: 'agent-team' } },
+      { component: Keyless },
       { component: Other, options: { key: 'other' } },
       { component: TeamPane, options: { key: 'agent-team' } },
+      { component: IdPane, options: { id: 'custom-id', key: 'with-id' } },
+      { component: FailPane, options: { key: 'broken' }, inject: () => { throw new Error('inject boom'); } },
     ];
     const ownerProps = { locked: false, dismiss: () => {} };
     const standard = { useProjection: () => undefined };
     const ctx = { sessionId: 's1', standard };
-    const rendered = renderChildSlot('keyed', entries, ownerProps, { entryKey: 'agent-team' }, ctx);
-    eq(rendered.a[0], mod.slotEntry.EntryBoundary);
+
+    const rendered = renderChildSlot('keyed', entries, ownerProps, { entryKey: 'agent-team', fallback: 'fb' }, ctx);
+    eq(rendered.a[0], EntryBoundary);
+    deq([rendered.a[1].key, rendered.a[1].fallback], ['child:agent-team', 'fb']);
     const child = rendered.a[2];
     eq(child.a[0], TeamPane);
     deq([child.a[1].sessionId, child.a[1].locked, child.a[1].dismiss, child.a[1].useProjection], ['s1', false, ownerProps.dismiss, standard.useProjection]);
-    eq(renderChildSlot('keyed', entries, ownerProps, { entryKey: 'missing', fallback: 'fallback' }, ctx), 'fallback');
+
+    const withId = renderChildSlot('keyed', entries, ownerProps, { entryKey: 'with-id' }, ctx);
+    eq(withId.a[1].key, 'child:custom-id');
+    eq(withId.a[2].a[0], IdPane);
+
+    eachEq(
+      (opts) => renderChildSlot('keyed', entries, ownerProps, opts, ctx),
+      [
+        [{ entryKey: 'missing', fallback: 'fallback' }, 'fallback'],
+        [{ entryKey: 'missing' }, null],
+        [{ fallback: 'no-key-fb' }, 'no-key-fb'],
+        [{ entryKey: '', fallback: 'empty-key-fb' }, 'empty-key-fb'],
+        [undefined, null],
+        [{ entryKey: 'broken', fallback: 'inject-fb' }, 'inject-fb'],
+        [{ entryKey: 'broken' }, null],
+      ],
+    );
   });
   it('entryInjectProps invalidates on generation change, retries failures & bypasses null-token cache', () => {
     const { entryInjectProps, entryInjectFailed } = mod.slotEntry;

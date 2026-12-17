@@ -162,6 +162,16 @@ export function firstComponentEntry(entries: readonly unknown[]): SlotEntryLike 
   return null;
 }
 
+function findKeyedEntry(entries: readonly unknown[], entryKey: string): SlotEntryLike | null {
+  for (const candidate of entries) {
+    const rec = candidate as SlotEntryLike | null | undefined;
+    if (rec && typeof rec === 'object' && rec.options?.key === entryKey && isRenderableComponent(rec.component)) {
+      return rec;
+    }
+  }
+  return null;
+}
+
 export function listRows(entries: readonly unknown[]): SlotEntryLike[] {
   const seenIds = new Set<unknown>();
   const rows: SlotEntryLike[] = [];
@@ -229,15 +239,14 @@ export function renderChildSlot(
     return renderSlotEntry(entry, `child:${entryId(entry, 0)}`, { sessionId, standard, ownerProps, resolvedInject });
   }
   if (kind === 'keyed') {
-    const entry = entries.find(candidate => {
-      const rec = candidate as SlotEntryLike | null | undefined;
-      return rec !== null && rec !== undefined
-        && rec.options?.key === options?.entryKey
-        && isRenderableComponent(rec.component);
-    }) as SlotEntryLike | undefined;
+    const entryKey = options?.entryKey;
+    if (!entryKey) return options?.fallback ?? null;
+    const entry = findKeyedEntry(entries, entryKey);
     const resolvedInject = entry ? resolveSlotInject(entry, sessionId) : undefined;
-    if (entry === undefined || resolvedInject?.failed) return options?.fallback ?? null;
-    return renderSlotEntry(entry, `child:${entryId(entry, 0)}`, { sessionId, standard, ownerProps, resolvedInject });
+    if (!entry || resolvedInject?.failed) return options?.fallback ?? null;
+    return renderSlotEntry(entry, `child:${entry.options?.id ?? entryKey}`, {
+      sessionId, standard, ownerProps, fallback: options?.fallback, resolvedInject,
+    });
   }
   const rows = listRows(entries);
   return rows.length === 0
