@@ -18,9 +18,11 @@ export const markdownStyles = `
 .dci-preview img { max-width: 100%; }
 .dci-preview hr { border: none; border-top: 1px solid color-mix(in srgb, currentColor 14%, transparent); }
 .dci-md { min-width: 0; }
-.dci-md[data-mono='true'], .dci-preview .dci-md[data-mono='true'] :not(pre) > code, .dci-umsg-md[data-mono='true'] :not(pre) > code, .dci-umsg-md[data-mono='true'] :is(h1, h2, h3, h4, h5, h6), .dci-umsg-md[data-mono='true'] .dci-umsg-tscroll :is(th, td) { font-family: var(--dci-font-family, 'JetBrains Mono', var(--ds-font-family-code, ui-monospace, monospace)); font-variant-ligatures: normal; font-feature-settings: 'calt' 1, 'liga' 1; }
-.dci-md[data-mono='true'] :is(.dci-md-codeblock, pre, .dci-md-embed) { font-variant-ligatures: normal; font-feature-settings: normal; }
+.dci-md[data-mono='true'], .dci-preview .dci-md[data-mono='true'] :not(pre) > code, .dci-umsg-md[data-mono='true'] :not(pre) > code, .dci-umsg-md[data-mono='true'] :is(h1, h2, h3, h4, h5, h6), .dci-umsg-md[data-mono='true'] .dci-umsg-tscroll :is(th, td) { font-family: var(--dci-font-family, 'JetBrains Mono', var(--ds-font-family-code, ui-monospace, monospace)); }
 .dci-md[data-mono='true'] pre { font-family: var(--ds-font-family-code, ui-monospace, monospace); }
+.dci-md[data-lig='true'], .dci-preview .dci-md[data-lig='true'] :not(pre) > code, .dci-umsg-md[data-lig='true'] :not(pre) > code, .dci-umsg-md[data-lig='true'] :is(h1, h2, h3, h4, h5, h6), .dci-umsg-md[data-lig='true'] .dci-umsg-tscroll :is(th, td) { font-variant-ligatures: normal; font-feature-settings: 'calt' 1, 'liga' 1; }
+.dci-md:not([data-lig='true']), .dci-preview .dci-md:not([data-lig='true']) :not(pre) > code, .dci-umsg-md:not([data-lig='true']) :not(pre) > code { font-variant-ligatures: none; font-feature-settings: 'liga' 0, 'calt' 0, 'clig' 0, 'dlig' 0, 'hlig' 0; }
+.dci-md :is(.dci-md-codeblock, pre, .dci-md-embed) { font-variant-ligatures: normal; font-feature-settings: normal; }
 .dci-md img { max-width: 100%; height: auto; cursor: zoom-in; }
 .dci-md li:has(> input[type='checkbox']) { list-style: none; }
 .dci-md li > input[type='checkbox'] { width: 14px; height: 14px; margin: 0 6px 0 0; vertical-align: -2px; accent-color: var(--dsw-alias-label-secondary, currentColor); }

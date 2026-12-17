@@ -34,7 +34,10 @@ const EDITOR_SHADOW_CSS = `:host { display: flex; flex-direction: column; positi
 ${livePreviewStyles}`;
 
 export interface EditorShadowMount { readonly shadow: ShadowRoot; readonly mount: HTMLDivElement; readonly posEl: HTMLDivElement }
-export interface EditorAppearanceOptions { lineNumbers: boolean; fontFamily: string; fontSize?: number; placeholder: string; livePreview?: boolean; markdownMono?: boolean }
+export interface EditorAppearanceOptions {
+  lineNumbers: boolean; fontFamily: string; fontSize?: number; placeholder: string;
+  livePreview?: boolean; previewMono?: boolean; ligatures?: boolean;
+}
 export interface EditorOptions extends EditorAppearanceOptions { editable: boolean }
 export interface EditorSnapshot { readonly state: EditorState; readonly scrollTop: number }
 export interface DetachedHostDraft { readonly published: string; readonly stale: string; readonly at: number }
@@ -109,7 +112,7 @@ export function createEditorExtensions(o: EditorOptions): Extension[] {
     themeComp.of(baseTheme(o.fontFamily, o.fontSize)),
     placeholderComp.of(cmPlaceholder(o.placeholder)),
     editableComp.of(EditorView.editable.of(o.editable)),
-    livePreviewComp.of(o.livePreview ? livePreviewExtension({ markdownMono: o.markdownMono }) : []),
+    livePreviewComp.of(o.livePreview ? livePreviewExtension({ previewMono: o.previewMono, ligatures: o.ligatures }) : []),
     keymap.of([...historyKeymap, ...defaultKeymap, indentWithTab]),
     EditorView.updateListener.of((u) => {
       const hooks = hooksByView.get(u.view);
@@ -127,10 +130,16 @@ export function applyEditorOptions(view: EditorView, o: EditorAppearanceOptions)
     placeholderComp.reconfigure(cmPlaceholder(o.placeholder)),
   ];
   if (o.livePreview !== undefined) {
-    const mm = o.markdownMono ?? loadPrefs().markdownMono;
-    effects.push(livePreviewComp.reconfigure(o.livePreview ? livePreviewExtension({ markdownMono: mm }) : []));
-  } else if (o.markdownMono !== undefined && isLivePreviewActive(view.state)) {
-    effects.push(livePreviewComp.reconfigure(livePreviewExtension({ markdownMono: o.markdownMono })));
+    const p = loadPrefs();
+    const previewMono = o.previewMono ?? p.previewMono;
+    const ligatures = o.ligatures ?? p.ligatures;
+    effects.push(livePreviewComp.reconfigure(o.livePreview ? livePreviewExtension({ previewMono, ligatures }) : []));
+  } else if ((o.previewMono !== undefined || o.ligatures !== undefined) && isLivePreviewActive(view.state)) {
+    const p = loadPrefs();
+    effects.push(livePreviewComp.reconfigure(livePreviewExtension({
+      previewMono: o.previewMono ?? p.previewMono,
+      ligatures: o.ligatures ?? p.ligatures,
+    })));
   }
   view.dispatch({ effects });
 }
@@ -139,20 +148,26 @@ export function setEditorEditable(view: EditorView, editable: boolean): void {
   view.dispatch({ effects: editableComp.reconfigure(EditorView.editable.of(editable)) });
 }
 
-export function setEditorLivePreview(view: EditorView, enabled: boolean, markdownMono = loadPrefs().markdownMono): void {
-  view.dispatch({ effects: livePreviewComp.reconfigure(enabled ? livePreviewExtension({ markdownMono }) : []) });
+export function setEditorLivePreview(
+  view: EditorView,
+  enabled: boolean,
+  previewMono = loadPrefs().previewMono,
+  ligatures = loadPrefs().ligatures,
+): void {
+  view.dispatch({ effects: livePreviewComp.reconfigure(enabled ? livePreviewExtension({ previewMono, ligatures }) : []) });
 }
 
 export function subscribeEditorPrefs(view: EditorView, _placeholder: string): () => void {
-  let { lineNumbers: ln, fontFamily: ff, fontSize: fs, markdownMono: mm } = loadPrefs();
+  let { lineNumbers: ln, fontFamily: ff, fontSize: fs, previewMono: pm, ligatures: lig } = loadPrefs();
   return subscribePrefs(() => {
     const p = loadPrefs();
     const effects: StateEffect<unknown>[] = [];
     if (p.lineNumbers !== ln) { ln = p.lineNumbers; effects.push(lineNumbersComp.reconfigure(ln ? lineNumbers() : [])); }
     if (p.fontFamily !== ff || p.fontSize !== fs) { ff = p.fontFamily; fs = p.fontSize; effects.push(themeComp.reconfigure(baseTheme(ff, fs))); }
-    if (p.markdownMono !== mm) {
-      mm = p.markdownMono;
-      if (isLivePreviewActive(view.state)) effects.push(livePreviewComp.reconfigure(livePreviewExtension({ markdownMono: mm })));
+    if (p.previewMono !== pm || p.ligatures !== lig) {
+      pm = p.previewMono;
+      lig = p.ligatures;
+      if (isLivePreviewActive(view.state)) effects.push(livePreviewComp.reconfigure(livePreviewExtension({ previewMono: pm, ligatures: lig })));
     }
     if (effects.length > 0) view.dispatch({ effects });
   });

@@ -285,7 +285,7 @@ export function EditorPane(props: EditorPaneProps): JSX.Element {
       state: reuseSnap ? restored.state : cm.createEditorState(
         cm.createEditorExtensions({
           lineNumbers: prefs.lineNumbers, fontFamily: prefs.fontFamily, fontSize: prefs.fontSize,
-          placeholder, editable: !locked, livePreview: live, markdownMono: prefs.markdownMono,
+          placeholder, editable: !locked, livePreview: live, previewMono: prefs.previewMono, ligatures: prefs.ligatures,
         }),
         seedDoc,
       ),
@@ -296,7 +296,7 @@ export function EditorPane(props: EditorPaneProps): JSX.Element {
     if (reuseSnap) {
       view.scrollDOM.scrollTop = restored.scrollTop;
       cm.setEditorEditable(view, !locked);
-      cm.setEditorLivePreview(view, live, prefs.markdownMono);
+      cm.setEditorLivePreview(view, live, prefs.previewMono, prefs.ligatures);
       appliedOptsRef.current = null;
     } else {
       appliedOptsRef.current = { view, sig: `${prefs.lineNumbers}|${prefs.fontFamily}|${prefs.fontSize}|${placeholder}` };

@@ -21,8 +21,15 @@ export const settingsRegistration = (): { options: SlotRegisterOptions; componen
   component: CodinputSettingsSection,
 });
 
-const Row = ({ title, desc, children }: { title: string; desc?: string; children: ReactNode }): JSX.Element => (
-  <div className="dci-set-row">
+const Group = ({ title, children }: { title: string; children: ReactNode }): JSX.Element => (
+  <section className="dci-set-group" aria-label={title}>
+    <div className="dci-set-groupTitle">{title}</div>
+    {children}
+  </section>
+);
+
+const Row = ({ title, desc, disabled, children }: { title: string; desc?: string; disabled?: boolean; children: ReactNode }): JSX.Element => (
+  <div className="dci-set-row" data-disabled={disabled ? 'true' : undefined}>
     <div className="dci-set-rowText">
       <div className="dci-set-title">{title}</div>
       {desc && <div className="dci-set-desc">{desc}</div>}
@@ -31,8 +38,8 @@ const Row = ({ title, desc, children }: { title: string; desc?: string; children
   </div>
 );
 
-const Switch = ({ on, label, onToggle }: { on: boolean; label: string; onToggle(): void }): JSX.Element => (
-  <button type="button" role="switch" className="dci-switch" aria-checked={on} aria-label={label} onClick={onToggle} />
+const Switch = ({ on, label, disabled, onToggle }: { on: boolean; label: string; disabled?: boolean; onToggle(): void }): JSX.Element => (
+  <button type="button" role="switch" className="dci-switch" aria-checked={on} aria-label={label} disabled={disabled} onClick={onToggle} />
 );
 
 function Selector(p: { value: string; options: readonly { value: string; label: string }[]; onChange(v: string): void; ariaLabel: string }): JSX.Element {
@@ -247,18 +254,40 @@ function FontPicker({ value, onChange }: { value: string; onChange(fontFamily: s
   );
 }
 
-function FontLivePreview({ fontFamily, fontSize }: { fontFamily: string; fontSize: number }): JSX.Element {
+const LITERAL_SAMPLE_STYLE = {
+  fontVariantLigatures: 'none',
+  fontFeatureSettings: '"liga" 0, "calt" 0, "clig" 0, "dlig" 0, "hlig" 0',
+} as const;
+const LIGATURE_SAMPLE_STYLE = {
+  fontVariantLigatures: 'normal',
+  fontFeatureSettings: '"calt" 1, "liga" 1',
+} as const;
+
+function FontLivePreview({ fontFamily, fontSize, ligatures }: { fontFamily: string; fontSize: number; ligatures: boolean }): JSX.Element {
   useCustomFonts();
   const primary = extractPrimaryFont(fontFamily);
   const available = primary === '' || isFontAvailable(primary);
   const status = !primary ? `✓ ${t('set.fontStatusSystem')}`
     : isCustomFontLoaded(primary) ? `✓ ${t('set.fontStatusLocal', { name: primary })}`
       : available ? `✓ ${t('set.fontStatusLoaded', { name: primary })}` : `⚠ ${t('set.fontStatusFallback', { name: primary })}`;
+  const sampleBase = { fontFamily, fontSize: `${fontSize}px` };
   return (
     <div className="dci-font-preview">
-      <div className="dci-font-sample" style={{ fontFamily, fontSize: `${fontSize}px`, fontVariantLigatures: 'none', fontFeatureSettings: '"liga" 0, "calt" 0, "clig" 0, "dlig" 0, "hlig" 0' }}>
-        <div>const fn = (a, b) =&gt; a !== b &amp;&amp; a &gt;= 0; // 0O 1lI</div>
-        <div>你好世界，Codinput 实时预览 · 1234567890</div>
+      <div className="dci-font-sampleGroup">
+        <div className="dci-font-sampleItem">
+          <span className="dci-font-sampleTag">{t('set.fontSampleLiteral')}</span>
+          <div className="dci-font-sample" style={{ ...sampleBase, ...LITERAL_SAMPLE_STYLE }}>
+            const fn = (a, b) =&gt; a !== b &amp;&amp; a &gt;= 0; // 0O 1lI
+          </div>
+        </div>
+        <div className="dci-font-sampleItem">
+          <span className="dci-font-sampleTag" data-active={ligatures ? 'true' : undefined}>
+            {t(ligatures ? 'set.fontSampleLigatureOn' : 'set.fontSampleLigatureOff')}
+          </span>
+          <div className="dci-font-sample" style={{ ...sampleBase, ...(ligatures ? LIGATURE_SAMPLE_STYLE : LITERAL_SAMPLE_STYLE) }}>
+            a =&gt; b !== c &amp;&amp; x &gt;= 0 -&gt; 你好世界，Codinput · 1234567890
+          </div>
+        </div>
       </div>
       <div className="dci-font-meta">
         <span className="dci-font-status" data-status={available ? 'ok' : 'warn'}>{status}</span>
@@ -268,13 +297,6 @@ function FontLivePreview({ fontFamily, fontSize }: { fontFamily: string; fontSiz
   );
 }
 
-const TOGGLE_ROWS = [
-  ['enabled', 'set.enabled', 'set.enabledDesc'],
-  ['userMarkdown', 'set.userMarkdown', 'set.userMarkdownDesc'],
-  ['lineNumbers', 'set.lineNumbers', 'set.lineNumbersDesc'],
-  ['markdownMono', 'set.markdownMono', 'set.markdownMonoDesc'],
-  ['float3d', 'set.float3d', 'set.float3dDesc'],
-] as const;
 const HOTKEY_ROWS = [
   ['sendHotkey', 'lineBreakHotkey', 'set.sendKey', 'set.sendKeyDesc'],
   ['lineBreakHotkey', 'sendHotkey', 'set.lineBreakKey', 'set.lineBreakKeyDesc'],
@@ -284,47 +306,68 @@ export function CodinputSettingsSection(): JSX.Element {
   const prefs = usePrefs();
   useT();
   const update = (patch: Partial<CodinputPrefs>): void => { savePrefs(patch); };
+  const toggleRow = (key: 'enabled' | 'lineNumbers' | 'float3d' | 'previewMono' | 'ligatures' | 'userMarkdown' | 'userMessageMono', titleKey: Parameters<typeof t>[0], descKey: Parameters<typeof t>[0], disabled = false): JSX.Element => (
+    <Row key={key} title={t(titleKey)} desc={t(descKey)} disabled={disabled}>
+      <Switch on={prefs[key]} label={t(titleKey)} disabled={disabled} onToggle={() => update({ [key]: !prefs[key] })} />
+    </Row>
+  );
   return (
     <div className="dci-settings">
-      {TOGGLE_ROWS.map(([key, titleKey, descKey]) => (
-        <Row key={key} title={t(titleKey)} desc={t(descKey)}>
-          <Switch on={prefs[key]} label={t(titleKey)} onToggle={() => update({ [key]: !prefs[key] })} />
+      <Group title={t('set.groupGeneral')}>
+        {toggleRow('enabled', 'set.enabled', 'set.enabledDesc')}
+        <Row title={t('set.defaultView')} desc={t('set.defaultViewDesc')}>
+          <Selector
+            value={prefs.defaultLive ? 'live' : prefs.defaultEdit && prefs.defaultPreview ? 'split' : prefs.defaultPreview ? 'preview' : 'edit'}
+            ariaLabel={t('set.defaultView')}
+            onChange={(v) => update({
+              defaultLive: v === 'live',
+              defaultEdit: v !== 'preview',
+              defaultPreview: v === 'split' || v === 'preview',
+            })}
+            options={[
+              { value: 'edit', label: t('head.editOnly') },
+              { value: 'live', label: t('head.liveOnly') },
+              { value: 'split', label: t('head.split') },
+              { value: 'preview', label: t('head.previewOnly') },
+            ]}
+          />
         </Row>
-      ))}
-      <div className="dci-font-block">
-        <Row title={t('set.font')} desc={t('set.fontDesc')}>
-          <FontPicker value={prefs.fontFamily} onChange={(fontFamily) => update({ fontFamily })} />
+        {toggleRow('float3d', 'set.float3d', 'set.float3dDesc')}
+      </Group>
+
+      <Group title={t('set.groupEditor')}>
+        {toggleRow('lineNumbers', 'set.lineNumbers', 'set.lineNumbersDesc')}
+        <div className="dci-font-block">
+          <Row title={t('set.font')} desc={t('set.fontDesc')}>
+            <FontPicker value={prefs.fontFamily} onChange={(fontFamily) => update({ fontFamily })} />
+          </Row>
+          <FontLivePreview fontFamily={prefs.fontFamily} fontSize={prefs.fontSize} ligatures={prefs.ligatures} />
+        </div>
+        <Row title={t('set.fontSize')} desc={t('set.fontSizeDesc')}>
+          <FontSizeStepper value={prefs.fontSize} onChange={(fontSize) => update({ fontSize })} />
         </Row>
-        <FontLivePreview fontFamily={prefs.fontFamily} fontSize={prefs.fontSize} />
-      </div>
-      <Row title={t('set.fontSize')} desc={t('set.fontSizeDesc')}>
-        <FontSizeStepper value={prefs.fontSize} onChange={(fontSize) => update({ fontSize })} />
-      </Row>
-      {HOTKEY_ROWS.map(([key, otherKey, titleKey, descKey]) => (
-        <Row key={key} title={t(titleKey)} desc={t(descKey)}>
-          <HotkeyRecorder value={prefs[key]} conflictWith={prefs[otherKey]} ariaLabel={t(titleKey)} onChange={(v) => update({ [key]: v })} />
+      </Group>
+
+      <Group title={t('set.groupMarkdown')}>
+        {toggleRow('previewMono', 'set.previewMono', 'set.previewMonoDesc')}
+        {toggleRow('ligatures', 'set.ligatures', 'set.ligaturesDesc')}
+      </Group>
+
+      <Group title={t('set.groupUserMsg')}>
+        {toggleRow('userMarkdown', 'set.userMarkdown', 'set.userMarkdownDesc')}
+        {toggleRow('userMessageMono', 'set.userMessageMono', 'set.userMessageMonoDesc', !prefs.userMarkdown)}
+      </Group>
+
+      <Group title={t('set.groupHotkeys')}>
+        {HOTKEY_ROWS.map(([key, otherKey, titleKey, descKey]) => (
+          <Row key={key} title={t(titleKey)} desc={t(descKey)}>
+            <HotkeyRecorder value={prefs[key]} conflictWith={prefs[otherKey]} ariaLabel={t(titleKey)} onChange={(v) => update({ [key]: v })} />
+          </Row>
+        ))}
+        <Row title={t('set.reset')} desc={t('set.resetAll')}>
+          <button type="button" className="dci-set-selector" onClick={() => { if (prefs.mode !== DEFAULT_PREFS.mode) captureChatFlip(); savePrefs({ ...DEFAULT_PREFS }); }}>{t('set.resetAction')}</button>
         </Row>
-      ))}
-      <Row title={t('set.defaultView')} desc={t('set.defaultViewDesc')}>
-        <Selector
-          value={prefs.defaultLive ? 'live' : prefs.defaultEdit && prefs.defaultPreview ? 'split' : prefs.defaultPreview ? 'preview' : 'edit'}
-          ariaLabel={t('set.defaultView')}
-          onChange={(v) => update({
-            defaultLive: v === 'live',
-            defaultEdit: v !== 'preview',
-            defaultPreview: v === 'split' || v === 'preview',
-          })}
-          options={[
-            { value: 'edit', label: t('head.editOnly') },
-            { value: 'live', label: t('head.liveOnly') },
-            { value: 'split', label: t('head.split') },
-            { value: 'preview', label: t('head.previewOnly') },
-          ]}
-        />
-      </Row>
-      <Row title={t('set.reset')} desc={t('set.resetAll')}>
-        <button type="button" className="dci-set-selector" onClick={() => { if (prefs.mode !== DEFAULT_PREFS.mode) captureChatFlip(); savePrefs({ ...DEFAULT_PREFS }); }}>{t('set.resetAction')}</button>
-      </Row>
+      </Group>
     </div>
   );
 }

@@ -279,7 +279,9 @@ describe('Group A: Hotkeys, Trigger Arbitration & Preferences (BUG-01..BUG-05)',
         eq(typeof p.enabled, 'boolean');
         eq(typeof p.userMarkdown, 'boolean');
         eq(typeof p.lineNumbers, 'boolean');
-        eq(typeof p.markdownMono, 'boolean');
+        eq(typeof p.previewMono, 'boolean');
+        eq(typeof p.userMessageMono, 'boolean');
+        eq(typeof p.ligatures, 'boolean');
         eq(typeof p.float3d, 'boolean');
         eq(typeof p.defaultEdit, 'boolean');
         eq(typeof p.defaultPreview, 'boolean');

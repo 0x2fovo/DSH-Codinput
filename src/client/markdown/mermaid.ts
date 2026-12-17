@@ -90,14 +90,22 @@ const linCh = (v: number): number => {
 export function detectHostTheme(): MermaidTheme {
   if (typeof document === 'undefined') return 'default';
   const root = document.documentElement;
-  const attr = root.getAttribute('data-theme') ?? root.getAttribute('data-dsw-theme') ?? root.getAttribute('data-color-scheme') ?? '';
-  if (/dark/iu.test(attr)) return 'dark';
-  if (/light/iu.test(attr)) return 'default';
-  if (root.classList.contains('dark') || root.classList.contains('theme-dark')) return 'dark';
-  try {
-    const c = parseCssColor(getComputedStyle(root).getPropertyValue('--dsw-alias-label-primary'));
-    if (c) return 0.2126 * linCh(c.r) + 0.7152 * linCh(c.g) + 0.0722 * linCh(c.b) > 0.55 ? 'dark' : 'default';
-  } catch { /* fallback */ }
+  const body = document.body;
+  if (body?.hasAttribute?.('data-ds-dark-theme')) return 'dark';
+  for (const el of [body, root]) {
+    if (!el) continue;
+    const attr = el.getAttribute?.('data-theme') ?? el.getAttribute?.('data-dsw-theme') ?? el.getAttribute?.('data-color-scheme') ?? '';
+    if (/dark/iu.test(attr)) return 'dark';
+    if (/light/iu.test(attr)) return 'default';
+    if (el.classList?.contains('dark') || el.classList?.contains('theme-dark')) return 'dark';
+  }
+  for (const el of [body, root]) {
+    if (!el) continue;
+    try {
+      const c = parseCssColor(getComputedStyle(el).getPropertyValue('--dsw-alias-label-primary'));
+      if (c) return 0.2126 * linCh(c.r) + 0.7152 * linCh(c.g) + 0.0722 * linCh(c.b) > 0.55 ? 'dark' : 'default';
+    } catch { /* fallback */ }
+  }
   try { return matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'default'; } catch { return 'default'; }
 }
 

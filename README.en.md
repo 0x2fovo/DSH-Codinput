@@ -4,7 +4,7 @@
 
 # DSH-Codinput
 
-[![npm Version](https://img.shields.io/npm/v/dsh-codinput)](https://www.npmjs.com/package/dsh-codinput) [![DSH Version](https://img.shields.io/badge/DSH-0.2.2--rc.3%20desktop-blue)](https://github.com/deepseek-ai/deepseek-harness) [![Downloads](https://img.shields.io/npm/dt/dsh-codinput)](https://www.npmjs.com/package/dsh-codinput) [![GitHub Stars](https://img.shields.io/github/stars/0x2fovo/DSH-Codinput)](https://github.com/0x2fovo/DSH-Codinput/stargazers) [![License](https://img.shields.io/github/license/0x2fovo/DSH-Codinput)](./LICENSE)
+[![npm Version](https://img.shields.io/npm/v/dsh-codinput)](https://www.npmjs.com/package/dsh-codinput) [![DSH Desktop](https://img.shields.io/badge/DSH-Desktop-blue)](https://github.com/deepseek-ai/deepseek-harness) [![Downloads](https://img.shields.io/npm/dt/dsh-codinput)](https://www.npmjs.com/package/dsh-codinput) [![GitHub Stars](https://img.shields.io/github/stars/0x2fovo/DSH-Codinput)](https://github.com/0x2fovo/DSH-Codinput/stargazers) [![License](https://img.shields.io/github/license/0x2fovo/DSH-Codinput)](./LICENSE)
 
 [中文](./README.md) | English
 
@@ -15,6 +15,10 @@ An editor-style input panel, right where the DeepSeek Harness chat composer used
 </div>
 
 ## Previews
+
+| Live Preview mode (inline editing & live rendering) |
+| :---: |
+| ![Live Preview mode](./assets/preview-live.webp) |
 
 | Default mode (takes over the original composer slot) | Edit + preview split (strictly 50/50) |
 | :---: | :---: |
@@ -62,13 +66,13 @@ Live Preview, split preview, and user-message bubbles share one rendering pipeli
 
 - **GFM & Obsidian**: aligned and horizontally scrollable tables, task lists, strikethrough, autolinks, footnotes; 8 collapsible callout families (light/dark contrast checked), `==highlight==`, `%%comments%%`, `[[wikilink|alias]]` (click to copy target), `![alt|300](url)` sizing, and official image lightbox.
 - **Code, math & diagrams**: `highlight.js` for 46 languages with copy button; `KaTeX` inline/block math (20 woff2 fonts inlined as data URIs — **zero network requests**); `Mermaid` for 12 common diagram families (lazy-rendered when visible, cached by theme and source with synchronous hydration to avoid flicker on edits and switches, falling back to source + notice on errors or unsupported types).
-- **Optional ligatures & instant toggle**: previews and user messages can use a monospace ligature body font (on by default; editor stays literal); toggling user-message Markdown off restores official plain text immediately.
+- **Independent typography, ligatures & user-message toggles**: preview prose and user messages can independently opt into the editor font, with a dedicated **Font ligatures** toggle controlling `->` and `!==` ligatures across Live Preview, split preview, and user messages (raw editing stays literal); toggling user-message Markdown off restores official plain text immediately.
 - **Security baseline**: raw HTML is escaped (no forged reference chips), external links get `target=_blank rel=noopener noreferrer`, `javascript:` / `data:` protocols are blocked, KaTeX runs with `trust: false`, and Mermaid SVGs are sanitized via DOMPurify.
 
 ### Bottom status dock & settings
 
 - **Bottom status dock (anchored in place, fully native slot)**: `conversation.composer.dock` stays anchored at the bottom of the conversation pane across normal / float / side transitions without unmounting (the drag-dock outline automatically clears the status bar, and narrow windows wrap cleanly). Preserves the exact official `[data-composer-dock="true"]` and `<div data-slot="conversation.composer.dock">` DOM structure with zero self-drawn stats pills, ensuring seamless compatibility with official stats as well as replacement and additive plugins like `dsh-desktop-statusbar` and `dsh-cost-meter`; only the non-slot hardcoded context-occupancy ring is replicated (and yields automatically to replacement statusbar selectors).
-- **Settings → Codinput**: takeover toggle, user-message Markdown, line numbers, Markdown monospace ligatures, **3D float**, editor font and font size (`11–24` px), hotkey recording, default view (source, Live Preview, or split preview), and one-click reset. Opening the **Codinput** sidebar tab automatically re-enables takeover if disabled.
+- **Settings → Codinput**: organized into five clear sections (**General & Layout**, **Editor & Font**, **Markdown & Ligatures**, **User Messages**, **Shortcuts & Reset**), covering takeover toggle, default view (Edit only / Live Preview / Edit + Preview / Preview only), **3D float**, line numbers, editor font (with live literal vs. ligature comparison preview) and size (`11–24` px), preview monospace, font ligatures, user-message Markdown & editor-font toggles, hotkey recording, and one-click reset. Opening the **Codinput** sidebar tab automatically re-enables takeover if disabled.
 
 ### Architecture: Official mirror vs. replicated vs. plugin-owned
 
@@ -109,7 +113,7 @@ Replace `desktop` with your local profile name. Restart the desktop app afterwar
   dsh plugin --profile desktop add link:/abs/path/to/DSH-Codinput
   ```
 
-- **Manual profile config** (`~/.dsh/profiles/desktop/package.json`): add `"dsh-codinput": "^0.7.1"` to `dependencies`, append `"dsh-codinput"` to `dsh.profile.bundles`, run `dsh plugin --profile desktop install`, and restart the desktop app.
+- **Manual profile config** (`~/.dsh/profiles/desktop/package.json`): add `"dsh-codinput": "^0.7.2"` to `dependencies`, append `"dsh-codinput"` to `dsh.profile.bundles`, run `dsh plugin --profile desktop install`, and restart the desktop app.
 
 ## Theme / skin
 

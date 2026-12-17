@@ -1164,7 +1164,7 @@ function getActiveLines(doc: Text, ranges: readonly SelectionRange[]): Set<numbe
   return set;
 }
 
-function selectionSignature(doc: Text, parsed: ParsedDoc, ranges: readonly SelectionRange[], mono: boolean): string {
+function selectionSignature(doc: Text, parsed: ParsedDoc, ranges: readonly SelectionRange[], lig: boolean): string {
   const parts: string[] = [];
   for (const ln of getActiveLines(doc, ranges)) parts.push(`L${ln}`);
   for (let i = 0; i < parsed.blocks.length; i += 1) {
@@ -1175,10 +1175,10 @@ function selectionSignature(doc: Text, parsed: ParsedDoc, ranges: readonly Selec
     const t = parsed.inlines[i];
     if (rangesOverlap(ranges, t.from, t.to)) parts.push(`I${i}`);
   }
-  if (mono) {
+  if (lig) {
     for (let i = 0; i < parsed.ligatures.length; i += 1) {
-      const lig = parsed.ligatures[i];
-      if (rangesOverlap(ranges, lig.from, lig.to)) parts.push(`G${i}`);
+      const l = parsed.ligatures[i];
+      if (rangesOverlap(ranges, l.from, l.to)) parts.push(`G${i}`);
     }
   }
   // Include task prefix touches because cursor on task text keeps widget while cursor on prefix reveals source
@@ -1191,6 +1191,7 @@ function selectionSignature(doc: Text, parsed: ParsedDoc, ranges: readonly Selec
 }
 
 const liveMonoFacet = Facet.define<boolean, boolean>({ combine: (vals) => vals.some(Boolean) });
+const liveLigFacet = Facet.define<boolean, boolean>({ combine: (vals) => vals.some(Boolean) });
 const decoSyntax = Decoration.mark({ class: 'dci-lp-syntax' });
 const decoLigature = Decoration.mark({ class: 'dci-lp-lig' });
 const decoHidden = Decoration.replace({});
@@ -1398,7 +1399,7 @@ export function buildDecorations(state: EditorState, parsed: ParsedDoc): Decorat
     }
   }
 
-  if (state.facet(liveMonoFacet)) {
+  if (state.facet(liveLigFacet)) {
     for (const lig of parsed.ligatures) {
       if (rangesOverlap(ranges, lig.from, lig.to)) continue;
       if (replaceSpans.some(([s, e]) => lig.from < e && lig.to > s)) continue;
@@ -1425,6 +1426,7 @@ interface LivePreviewState {
   sig: string;
   editable: boolean;
   mono: boolean;
+  lig: boolean;
   decorations: DecorationSet;
 }
 
@@ -1432,31 +1434,42 @@ const livePreviewField = StateField.define<LivePreviewState>({
   create(state) {
     const parsed = parseLiveMarkdown(state.doc);
     const mono = state.facet(liveMonoFacet);
+    const lig = state.facet(liveLigFacet);
     return {
       parsed,
-      sig: selectionSignature(state.doc, parsed, state.selection.ranges, mono),
+      sig: selectionSignature(state.doc, parsed, state.selection.ranges, lig),
       editable: isEditorEditable(state),
       mono,
+      lig,
       decorations: buildDecorations(state, parsed),
     };
   },
   update(prev, tr) {
     const editable = isEditorEditable(tr.state);
     const mono = tr.state.facet(liveMonoFacet);
-    if (!tr.docChanged && !tr.selection && editable === prev.editable && mono === prev.mono) return prev;
+    const lig = tr.state.facet(liveLigFacet);
+    if (!tr.docChanged && !tr.selection && editable === prev.editable && mono === prev.mono && lig === prev.lig) return prev;
     const parsed = tr.docChanged ? parseLiveMarkdown(tr.state.doc) : prev.parsed;
-    const sig = selectionSignature(tr.state.doc, parsed, tr.state.selection.ranges, mono);
-    if (!tr.docChanged && sig === prev.sig && editable === prev.editable && mono === prev.mono) return prev;
-    return { parsed, sig, editable, mono, decorations: buildDecorations(tr.state, parsed) };
+    const sig = selectionSignature(tr.state.doc, parsed, tr.state.selection.ranges, lig);
+    if (!tr.docChanged && sig === prev.sig && editable === prev.editable && mono === prev.mono && lig === prev.lig) return prev;
+    return { parsed, sig, editable, mono, lig, decorations: buildDecorations(tr.state, parsed) };
   },
   provide: (f) => EditorView.decorations.from(f, (s) => s.decorations),
 });
 
-export function livePreviewExtension(options: { markdownMono?: boolean } = {}): Extension {
-  const mono = options.markdownMono === true;
-  const cls = mono ? 'dci-live-preview dci-live-mono' : 'dci-live-preview';
+export interface LivePreviewOptions {
+  previewMono?: boolean;
+  ligatures?: boolean;
+  markdownMono?: boolean;
+}
+
+export function livePreviewExtension(options: LivePreviewOptions = {}): Extension {
+  const mono = options.previewMono ?? options.markdownMono ?? false;
+  const lig = options.ligatures ?? options.markdownMono ?? false;
+  const cls = ['dci-live-preview', ...(mono ? ['dci-live-mono'] : []), ...(lig ? ['dci-live-lig'] : [])].join(' ');
   return [
     liveMonoFacet.of(mono),
+    liveLigFacet.of(lig),
     EditorView.editorAttributes.of({ class: cls }),
     livePreviewField,
     EditorView.domEventHandlers({
@@ -1485,7 +1498,7 @@ export const livePreviewEmptyLabel = (): string => t('preview.empty');
 export const livePreviewStyles = `
 ${markdownStyles}
 ${heavyMarkdownStyles}
-.cm-editor.dci-live-preview.dci-live-mono .dci-lp-lig {
+.cm-editor.dci-live-preview.dci-live-lig .dci-lp-lig {
   font-variant-ligatures: normal;
   font-feature-settings: 'calt' 1, 'liga' 1;
 }
@@ -1614,8 +1627,16 @@ ${heavyMarkdownStyles}
 .cm-editor.dci-live-preview.dci-live-mono .dci-lp-block[data-lp-kind='table'],
 .cm-editor.dci-live-preview.dci-live-mono .dci-lp-block[data-lp-kind='callout'] {
   font-family: var(--dci-font-family, 'JetBrains Mono', var(--ds-font-family-code, ui-monospace, monospace));
+}
+.cm-editor.dci-live-preview.dci-live-lig .dci-lp-block[data-lp-kind='table'],
+.cm-editor.dci-live-preview.dci-live-lig .dci-lp-block[data-lp-kind='callout'] {
   font-variant-ligatures: normal;
   font-feature-settings: 'calt' 1, 'liga' 1;
+}
+.cm-editor.dci-live-preview:not(.dci-live-lig) .dci-lp-block[data-lp-kind='table'],
+.cm-editor.dci-live-preview:not(.dci-live-lig) .dci-lp-block[data-lp-kind='callout'] {
+  font-variant-ligatures: none;
+  font-feature-settings: 'liga' 0, 'calt' 0, 'clig' 0, 'dlig' 0, 'hlig' 0;
 }
 .cm-editor.dci-live-preview .dci-lp-block table { border-collapse: collapse; margin: 0.4em 0; }
 .cm-editor.dci-live-preview .dci-lp-block th,

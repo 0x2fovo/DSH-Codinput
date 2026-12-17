@@ -4,7 +4,7 @@
 
 # DSH-Codinput
 
-[![npm Version](https://img.shields.io/npm/v/dsh-codinput)](https://www.npmjs.com/package/dsh-codinput) [![DSH Version](https://img.shields.io/badge/DSH-0.2.2--rc.3%20desktop-blue)](https://github.com/deepseek-ai/deepseek-harness) [![Downloads](https://img.shields.io/npm/dt/dsh-codinput)](https://www.npmjs.com/package/dsh-codinput) [![GitHub Stars](https://img.shields.io/github/stars/0x2fovo/DSH-Codinput)](https://github.com/0x2fovo/DSH-Codinput/stargazers) [![License](https://img.shields.io/github/license/0x2fovo/DSH-Codinput)](./LICENSE)
+[![npm Version](https://img.shields.io/npm/v/dsh-codinput)](https://www.npmjs.com/package/dsh-codinput) [![DSH Desktop](https://img.shields.io/badge/DSH-Desktop-blue)](https://github.com/deepseek-ai/deepseek-harness) [![Downloads](https://img.shields.io/npm/dt/dsh-codinput)](https://www.npmjs.com/package/dsh-codinput) [![GitHub Stars](https://img.shields.io/github/stars/0x2fovo/DSH-Codinput)](https://github.com/0x2fovo/DSH-Codinput/stargazers) [![License](https://img.shields.io/github/license/0x2fovo/DSH-Codinput)](./LICENSE)
 
 中文 | [English](./README.en.md)
 
@@ -15,6 +15,10 @@
 </div>
 
 ## 界面预览
+
+| 实时预览模式（Live Preview · 行内编辑与即时渲染） |
+| :---: |
+| ![实时预览模式](./assets/preview-live.webp) |
 
 | 普通模式（接管原输入位） | 编辑 + 预览分屏（严格对半） |
 | :---: | :---: |
@@ -62,13 +66,13 @@
 
 - **GFM & Obsidian**：列对齐与宽表横滚、任务清单、删除线、自动链接、脚注；8 类可折叠 Callouts（浅深色对比度达标）、`==高亮==`、`%%注释%%`、`[[wikilink|别名]]`（点击复制目标）、`![alt|300](url)` 与官方大图灯箱。
 - **代码、公式与图表**：`highlight.js` 46 种语言高亮 + 复制按钮；`KaTeX` 行内/块级公式（20 个 woff2 字体内联 data URI，**零网络请求**）；`Mermaid` 12 类常用图表（可见时懒渲染、按主题与源码缓存 SVG 并支持同步水合，消除编辑与切换闪烁；错误或未内置类型回退源码提示）。
-- **正文连字与即时开关**：预览与用户消息可选等宽连字字体（默认开，编辑器保持字面）；关闭「用户消息 Markdown 渲染」即时还原官方纯文本。
+- **等宽正文、连字与用户消息独立控制**：预览区与用户消息正文可分别控制是否改用编辑器字体，并由独立的「启用字体连字」开关统一控制 `->`、`!==` 等连字渲染（纯编辑态保持字面渲染以防吞字）；关闭「用户消息 Markdown 渲染」即时还原官方纯文本。
 - **安全基线**：原始 HTML 一律转义（防伪造引用 chip）、外链 `target=_blank rel=noopener noreferrer`、拦截 `javascript:` / `data:` 协议、KaTeX `trust: false`、Mermaid SVG 经 DOMPurify 净化。
 
 ### 底部状态栏与设置
 
 - **底部状态栏（原位常驻，彻底交回官方槽位）**：`conversation.composer.dock` 固定锚定在对话区底部原位，不随普通 / 悬浮 / 侧栏切换移动或卸载重挂（拖动归位虚框自动避让状态栏，窄窗自动折行防叠字）。完整保留官方 `[data-composer-dock="true"]` 与 `<div data-slot="conversation.composer.dock">` 结构，不再自绘统计胶囊，无缝兼容官方统计行、`dsh-desktop-statusbar`（替换型状态栏）与 `dsh-cost-meter`（追加型费用统计）等第三方插件；仅保留官方硬编码非槽位的上下文占用小圈（可被替换型插件按官方选择器自动接管）。
-- **设置 → Codinput**：接管开关、用户消息 Markdown、行号、Markdown 等宽连字、**3D 悬浮**、编辑器字体与字号（`11–24` px）、快捷键录制、默认视图（源码 / 实时预览 / 编辑 + 预览分屏）与一键恢复默认设置；接管关闭时，**打开右侧栏 Codinput 标签即自动启用**。
+- **设置 → Codinput**：按「常规与视图 / 编辑器与字体 / Markdown 排版与连字 / 用户消息 / 快捷键与重置」清晰分组，提供接管开关、默认视图（仅编辑 / 实时预览 / 编辑 + 预览 / 仅预览）、**3D 悬浮**、行号、编辑器字体（含字面与连字实时对比预览）与字号（`11–24` px）、预览等宽、字体连字、用户消息 Markdown 渲染与等宽开关、快捷键录制与一键恢复默认；接管关闭时，**打开右侧栏 Codinput 标签即自动启用**。
 
 ### 架构分工：官方镜像 vs 复刻官方 vs 插件自有
 
@@ -109,7 +113,7 @@ dsh plugin --profile desktop add dsh-codinput
   dsh plugin --profile desktop add link:/abs/path/to/DSH-Codinput
   ```
 
-- **手写 profile 配置**（`~/.dsh/profiles/desktop/package.json`）：将 `"dsh-codinput": "^0.7.1"` 加入 `dependencies`、将 `"dsh-codinput"` 追加到 `dsh.profile.bundles` 末尾，执行 `dsh plugin --profile desktop install` 后重启桌面版。
+- **手写 profile 配置**（`~/.dsh/profiles/desktop/package.json`）：将 `"dsh-codinput": "^0.7.2"` 加入 `dependencies`、将 `"dsh-codinput"` 追加到 `dsh.profile.bundles` 末尾，执行 `dsh plugin --profile desktop install` 后重启桌面版。
 
 ## 主题 / 皮肤
 

@@ -2,6 +2,29 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.7.2] — 2026-12-17（设置页结构重整、字体与连字独立控制、Mermaid 亮色主题修正与 README 实时预览截图更新）
+
+### 变更与优化
+
+- **设置页分组重构与字面/连字双行实时预览（`src/client/settings.tsx`、`styles.ts`、`i18n.ts`）**：
+  - 将 `CodinputSettingsSection` 按功能拆分为 5 组轻量分组（「常规与视图」「编辑器与字体」「Markdown 排版与连字」「用户消息」「快捷键与重置」），弱化组内冗余描述并在禁用态联动置灰子开关。
+  - `FontLivePreview` 升级为「编辑器 · 字面渲染」与「预览 · 连字已开启 / 已关闭」双行对比示例，实时联动连字开关状态。
+- **拆分字体继承与连字开关（`src/client/prefs.ts`、`cm.ts`、`EditorPane.tsx`、`MarkdownView.tsx`、`markdown/styles.ts`、`markdown/live-preview.ts`）**：
+  - 将原 `markdownMono` 细分为 `previewMono`（预览使用编辑器字体）、`ligatures`（启用字体连字，默认开启）以及「用户消息」分组下的 `userMessageMono`（用户消息使用编辑器字体，当关闭 `userMarkdown` 时自动禁用），保留 `LEGACY_MONO_KEYS` 向后迁移逻辑。
+  - 在 `MarkdownView`（`data-mono` / `data-lig`）与实时预览（`liveLigFacet` / `.dci-live-mono` / `.dci-live-lig`）中彻底解耦字体与连字 CSS 控制，同时保持原始编辑区始终为字面渲染以防连字吞字。
+- **文档与最新亮色 UI 预览图更新（`README.md`、`README.en.md`、`screenshots.json`、`assets/preview-*.webp`）**：
+  - 重拍并压缩 5 张最新亮色主题 `.webp` 界面预览图，顶部新增 `preview-live.webp` 实时预览大图，下方为 `preview-normal.webp`、`preview-split.webp`、`preview-float.webp`、`preview-side.webp` 2×2 网格；同步更新中英文说明与 `DSH Desktop` 徽标。
+
+### 修复
+
+- **Mermaid 宿主亮/暗主题检测（`src/client/markdown/mermaid.ts`）**：`detectHostTheme()` 补充检查 `document.body` 的 `data-ds-dark-theme` 属性、主题属性/类名及 `--dsw-alias-label-primary` 计算色值，修复系统深色模式下 DSH 亮色主题仍错误渲染深色 Mermaid 节点的问题。
+
+### 质量与验证
+
+- 更新 `scripts/test-unit.mjs` 与 `scripts/pbt/pbt-hotkey-triggers-prefs.test.mjs` 中的连字与偏好拆分/迁移断言，**14 组 / 49 项**测试全部通过。
+- `npm run prepublishOnly`（`typecheck` + `test` 49/49 + `check:popup` + `build`）与 `node --check lib/index.js` 全过。
+- `lib/client.js`：`3,570,555 B`（gzip `1,166,182 B` / brotli `975,245 B`），md5 `48f9e6d63cd9036764c251cdd954eb4e`，sha256 `f8bbe13ef461efb03bc4bee39fc08ffbdcb691066b464004572402b5dac96a22`。
+
 ## [0.7.1] — 2026-12-17（修复编辑器符号连字丢字、实时预览 Token 级隔离连字与 IME 刷新守卫）
 
 ### 修复

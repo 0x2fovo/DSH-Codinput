@@ -489,15 +489,16 @@ describe('markdown', () => {
     deq(pTableCallout.blocks.map((b) => [b.type, b.startLine, b.endLine]), [['table', 1, 2], ['callout', 3, 4]]);
     // Live Preview must not re-enable ligatures on editable .cm-scroller / .cm-content / .cm-line (Chromium 152 shaping bug),
     // and only enables mono ligatures on isolated .dci-lp-lig mark tokens and static table/callout widgets.
-    eq(/\.dci-live-mono\s+\.cm-(?:scroller|content|line)\b/.test(livePreviewStyles), false);
-    ok(livePreviewStyles.includes('.cm-editor.dci-live-preview.dci-live-mono .dci-lp-lig'));
+    eq(/\.dci-live-(?:mono|lig)\s+\.cm-(?:scroller|content|line)\b/.test(livePreviewStyles), false);
+    ok(livePreviewStyles.includes('.cm-editor.dci-live-preview.dci-live-lig .dci-lp-lig'));
     ok(livePreviewStyles.includes(".dci-lp-block[data-lp-kind='table']") && livePreviewStyles.includes("'calt' 1, 'liga' 1"));
 
     const ligDoc = 'a -> b == c > d';
     const pLig = parseLiveMarkdown(mod.Text.of([ligDoc]));
     deq(pLig.ligatures, [{ from: 2, to: 4 }, { from: 7, to: 9 }]);
-    const collectLigMarks = (src, anchor, markdownMono = true) => {
-      const st = mod.EditorState.create({ doc: src, selection: { anchor }, extensions: [livePreviewExtension({ markdownMono })] });
+    const collectLigMarks = (src, anchor, opts = { previewMono: true, ligatures: true }) => {
+      const extOpts = typeof opts === 'boolean' ? { previewMono: opts, ligatures: opts } : opts;
+      const st = mod.EditorState.create({ doc: src, selection: { anchor }, extensions: [livePreviewExtension(extOpts)] });
       const decos = buildDecorations(st, parseLiveMarkdown(st.doc));
       const spans = [];
       decos.between(0, src.length, (from, to, val) => {
@@ -509,8 +510,9 @@ describe('markdown', () => {
     deq(collectLigMarks(ligDoc, 3, true), [[7, 9]]);
     // Caret on `c` renders both `->` and `==` on the same line
     deq(collectLigMarks(ligDoc, 11, true), [[2, 4], [7, 9]]);
-    // `markdownMono: false` emits no ligature marks
-    deq(collectLigMarks(ligDoc, 11, false), []);
+    // `ligatures: false` emits no ligature marks even when `previewMono: true`, while `ligatures: true` emits marks even when `previewMono: false`
+    deq(collectLigMarks(ligDoc, 11, { previewMono: true, ligatures: false }), []);
+    deq(collectLigMarks(ligDoc, 11, { previewMono: false, ligatures: true }), [[2, 4], [7, 9]]);
     // Replaced `==` highlight delimiters do not get `.dci-lp-lig`, while `->` does
     deq(collectLigMarks('==mark== -> x', 13, true), [[9, 11]]);
 
@@ -547,6 +549,10 @@ describe('markdown', () => {
     const norm = mod.prefs.normalizePrefs({ defaultLive: true, defaultEdit: false, defaultPreview: true });
     deq([norm.defaultLive, norm.defaultEdit, norm.defaultPreview], [true, true, false]);
     eq(mod.prefs.normalizePrefs({ defaultLive: 'yes' }).defaultLive, false);
+    const migFalse = mod.prefs.normalizePrefs({ markdownMono: false });
+    deq([migFalse.previewMono, migFalse.userMessageMono, migFalse.ligatures], [false, false, false]);
+    const migPartial = mod.prefs.normalizePrefs({ markdownMono: false, ligatures: true });
+    deq([migPartial.previewMono, migPartial.userMessageMono, migPartial.ligatures], [false, false, true]);
     env.storage.clear(); mod.prefs.resetPrefsCache();
   });
 });

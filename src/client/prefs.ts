@@ -13,7 +13,8 @@ export { FONT_SIZE_MAX, FONT_SIZE_MIN };
 export type Hotkey = string;
 export type CodinputMode = 'normal' | 'float' | 'side';
 export interface CodinputPrefs {
-  enabled: boolean; userMarkdown: boolean; lineNumbers: boolean; markdownMono: boolean;
+  enabled: boolean; userMarkdown: boolean; lineNumbers: boolean;
+  previewMono: boolean; userMessageMono: boolean; ligatures: boolean;
   fontFamily: string; fontSize: number; sendHotkey: Hotkey; lineBreakHotkey: Hotkey;
   defaultEdit: boolean; defaultPreview: boolean; defaultLive: boolean; composerBodyHeight: number | null;
   mode: CodinputMode; float3d: boolean;
@@ -21,7 +22,8 @@ export interface CodinputPrefs {
 }
 
 export const DEFAULT_PREFS: Readonly<CodinputPrefs> = Object.freeze({
-  enabled: true, userMarkdown: true, lineNumbers: true, markdownMono: true,
+  enabled: true, userMarkdown: true, lineNumbers: true,
+  previewMono: true, userMessageMono: true, ligatures: true,
   fontFamily: DEFAULT_FONT_FAMILY, fontSize: FONT_SIZE_DEFAULT,
   sendHotkey: 'mod+enter', lineBreakHotkey: 'enter',
   defaultEdit: true, defaultPreview: false, defaultLive: false, composerBodyHeight: null,
@@ -32,7 +34,8 @@ const KEY = 'dsh-codinput.prefs.v3';
 const LEGACY_KEY = 'dsh-codinput.prefs.v2';
 const LEGACY_KEYS = ['sendKey', 'lineBreakKey', 'floating'] as const;
 const LEGACY_MOD_SEND = new Set(['mod-enter', 'mod+enter', 'ctrl-enter', 'ctrl+enter']);
-const BOOL_KEYS = ['enabled', 'userMarkdown', 'lineNumbers', 'markdownMono', 'float3d', 'defaultLive'] as const;
+const BOOL_KEYS = ['enabled', 'userMarkdown', 'lineNumbers', 'previewMono', 'userMessageMono', 'ligatures', 'float3d', 'defaultLive'] as const;
+const LEGACY_MONO_KEYS = new Set<string>(['previewMono', 'userMessageMono', 'ligatures']);
 
 export const BODY_HEIGHT_MIN = 30;
 const emitter = createEmitter('prefs');
@@ -70,7 +73,10 @@ export function normalizePrefs(input: unknown): CodinputPrefs {
     floatW: readBoundInt(raw['floatW'], 360, 10000),
     floatH: readBoundInt(raw['floatH'], 140, 10000),
   };
-  for (const k of BOOL_KEYS) prefs[k] = readBool(raw[k], DEFAULT_PREFS[k]);
+  const legacyMono = typeof raw['markdownMono'] === 'boolean' ? raw['markdownMono'] : undefined;
+  for (const k of BOOL_KEYS) {
+    prefs[k] = readBool(raw[k], LEGACY_MONO_KEYS.has(k) && legacyMono !== undefined ? legacyMono : DEFAULT_PREFS[k]);
+  }
   const font = typeof raw['fontFamily'] === 'string' ? sanitizeFontInput(raw['fontFamily']) : '';
   if (font.length > 0 && font.length <= FONT_FAMILY_MAX) prefs.fontFamily = font;
   if (typeof raw['fontSize'] === 'number' && Number.isFinite(raw['fontSize'])) {

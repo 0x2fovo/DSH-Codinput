@@ -189,7 +189,12 @@ button.dci-attach-body { color: inherit; font: inherit; text-align: left; backgr
 .dci-btn-confirm { min-width: 136px; }
 /* Settings section, font picker, stepper & switch */
 .dci-settings { display: flex; flex-direction: column; font-size: 14px; color: inherit; }
-.dci-set-row { border-bottom: 0.5px solid var(--dsw-alias-border-l2, color-mix(in srgb, currentColor 10%, transparent)); align-items: center; gap: 8px; padding: 16px 0; display: flex; }
+.dci-set-group { display: flex; flex-direction: column; }
+.dci-set-group + .dci-set-group { margin-top: 14px; }
+.dci-set-groupTitle { padding: 4px 0 6px; font-size: 12px; font-weight: 500; line-height: 18px; color: var(--dsw-alias-label-tertiary, currentColor); border-bottom: 0.5px solid var(--dsw-alias-border-l2, color-mix(in srgb, currentColor 10%, transparent)); }
+.dci-set-row { border-bottom: 0.5px solid var(--dsw-alias-border-l2, color-mix(in srgb, currentColor 10%, transparent)); align-items: center; gap: 8px; padding: 14px 0; display: flex; }
+.dci-set-group > .dci-set-row:last-child, .dci-set-group > .dci-font-block:last-child { border-bottom: none; }
+.dci-set-row[data-disabled="true"] { opacity: 0.52; }
 .dci-set-rowText { flex-direction: column; flex: 1 1 0%; gap: 4px; min-width: 0; padding-right: 48px; display: flex; }
 .dci-set-title { color: var(--dsw-alias-label-primary, inherit); font-size: 14px; font-weight: 400; line-height: 22px; }
 .dci-set-desc { color: var(--dsw-alias-label-tertiary, currentColor); font-size: 12px; font-weight: 400; line-height: 18px; }
@@ -223,6 +228,11 @@ button.dci-attach-body { color: inherit; font: inherit; text-align: left; backgr
 .dci-font-importBtn:disabled { opacity: 0.5; cursor: progress; }
 .dci-font-err { padding: 2px 10px 4px; font-size: 11px; line-height: 16px; color: var(--dsw-alias-state-error-primary, #d54941); }
 .dci-font-preview { padding: 10px 14px; border-radius: 12px; border: 0.5px solid var(--dsw-alias-border-l2, color-mix(in srgb, currentColor 12%, transparent)); background: var(--dsw-alias-bg-module-platform, color-mix(in srgb, currentColor 4%, transparent)); display: flex; flex-direction: column; gap: 8px; }
+.dci-font-sampleGroup { display: flex; flex-direction: column; gap: 8px; }
+.dci-font-sampleItem { display: flex; flex-direction: column; gap: 2px; }
+.dci-font-sampleItem + .dci-font-sampleItem { padding-top: 8px; border-top: 0.5px dashed var(--dsw-alias-border-l2, color-mix(in srgb, currentColor 12%, transparent)); }
+.dci-font-sampleTag { font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-tertiary, currentColor); }
+.dci-font-sampleTag[data-active="true"] { color: var(--dsw-alias-state-business-primary, #4c8dff); }
 .dci-font-sample { line-height: 1.55; color: var(--dsw-alias-label-primary, inherit); overflow-wrap: anywhere; }
 .dci-font-meta { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-tertiary, currentColor); }
 .dci-font-status { flex: none; font-weight: 500; color: var(--dsw-alias-state-success-primary, #2f9e6e); }
@@ -233,6 +243,7 @@ button.dci-attach-body { color: inherit; font: inherit; text-align: left; backgr
 .dci-set-stepBtn:disabled { opacity: 0.35; cursor: not-allowed; }
 .dci-set-stepVal { min-width: 56px; height: 36px; padding: 0 6px; border: none; background: transparent; color: var(--dsw-alias-label-primary, inherit); font-size: 13px; font-variant-numeric: tabular-nums; cursor: pointer; }
 .dci-switch { box-sizing: border-box; position: relative; flex: none; width: 36px; height: 20px; padding: 2px; border: 0; border-radius: 999px; corner-shape: round; background: var(--dsw-alias-border-l3, color-mix(in srgb, currentColor 30%, transparent)); cursor: pointer; }
+.dci-switch:disabled { cursor: not-allowed; opacity: 0.65; }
 .dci-switch[aria-checked="true"] { background: var(--dsw-alias-brand-primary, color-mix(in srgb, currentColor 70%, transparent)); }
 .dci-switch::after { content: ''; display: block; width: 16px; height: 16px; border-radius: 50%; corner-shape: round; background: var(--dsw-alias-label-primary-foreground, #fff); transition: transform 120ms ease; }
 .dci-switch[aria-checked="false"]::after { background: var(--dsw-alias-switch-thumb, #fff); }
