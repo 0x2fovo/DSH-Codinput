@@ -231,7 +231,7 @@ export function EditorPane(props: EditorPaneProps): JSX.Element {
       onKeydown: (v, e) => {
         const triggers = liveRef.current.triggers;
         const composing = composingRef.current || e.isComposing || e.keyCode === 229;
-        if (triggers?.menu.getSnapshot().open === true && (e.key === 'Enter' || e.key === 'Tab')) flushAndTrack();
+        if (!composing && triggers?.menu.getSnapshot().open === true && (e.key === 'Enter' || e.key === 'Tab')) flushAndTrack();
         if (arbitrateForMenu(triggers, e, composing)) { e.preventDefault(); return true; }
         if (composing) return false;
         if (e.key === ' ' && !e.ctrlKey && !e.metaKey && !e.altKey) {

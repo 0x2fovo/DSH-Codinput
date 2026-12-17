@@ -158,7 +158,10 @@ export function subscribeEditorPrefs(view: EditorView, _placeholder: string): ()
   });
 }
 
-const LITERAL_TEXT = { fontVariantLigatures: 'none', fontFeatureSettings: '"liga" 0, "calt" 0' } as const;
+const LITERAL_TEXT = {
+  fontVariantLigatures: 'none',
+  fontFeatureSettings: '"liga" 0, "calt" 0, "clig" 0, "dlig" 0, "hlig" 0',
+} as const;
 
 function baseTheme(fontFamily: string, fontSize = 13): Extension {
   return EditorView.theme({
@@ -167,7 +170,7 @@ function baseTheme(fontFamily: string, fontSize = 13): Extension {
     '.cm-scroller': { fontFamily, lineHeight: '1.6', overflow: 'auto', contain: 'layout style paint', ...LITERAL_TEXT },
     '.cm-content': { caretColor: 'var(--dsw-alias-state-business-primary, currentColor)', padding: '4px 0', ...LITERAL_TEXT },
     '.cm-content::selection, .cm-content ::selection': { backgroundColor: 'color-mix(in srgb, currentColor 15%, transparent)' },
-    '.cm-line': { padding: '0 8px' },
+    '.cm-line': { padding: '0 8px', ...LITERAL_TEXT },
     '.cm-dropCursor': { borderLeftColor: 'var(--dsw-alias-state-business-primary, currentColor)' },
     '.cm-gutters': { backgroundColor: 'transparent', border: 'none', color: 'color-mix(in srgb, currentColor 32%, transparent)' },
     '.cm-activeLineGutter': { backgroundColor: 'transparent', color: 'currentColor', fontWeight: 600 },

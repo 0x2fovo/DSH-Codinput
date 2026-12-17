@@ -256,7 +256,7 @@ function FontLivePreview({ fontFamily, fontSize }: { fontFamily: string; fontSiz
       : available ? `✓ ${t('set.fontStatusLoaded', { name: primary })}` : `⚠ ${t('set.fontStatusFallback', { name: primary })}`;
   return (
     <div className="dci-font-preview">
-      <div className="dci-font-sample" style={{ fontFamily, fontSize: `${fontSize}px`, fontVariantLigatures: 'none', fontFeatureSettings: '"liga" 0, "calt" 0' }}>
+      <div className="dci-font-sample" style={{ fontFamily, fontSize: `${fontSize}px`, fontVariantLigatures: 'none', fontFeatureSettings: '"liga" 0, "calt" 0, "clig" 0, "dlig" 0, "hlig" 0' }}>
         <div>const fn = (a, b) =&gt; a !== b &amp;&amp; a &gt;= 0; // 0O 1lI</div>
         <div>你好世界，Codinput 实时预览 · 1234567890</div>
       </div>

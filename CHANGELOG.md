@@ -2,6 +2,20 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.7.1] — 2026-12-17（修复编辑器符号连字丢字、实时预览 Token 级隔离连字与 IME 刷新守卫）
+
+### 修复
+
+- **编辑器字面渲染加固（`src/client/cm.ts`、`settings.tsx`）**：`LITERAL_TEXT` 扩展为同时显式禁用 `"liga" 0, "calt" 0, "clig" 0, "dlig" 0, "hlig" 0` 并同步应用到 `.cm-line`（设置页字体示例同步），彻底消除纯编辑模式下在 `>`、`/`、`-`、`+`、`<`、`;`、`=`、`.` 右侧继续输入时左侧字符消失的问题。
+- **实时预览 Token 级隔离连字（`src/client/markdown/live-preview.ts`）**：移除实时预览对 `.cm-scroller` / `.cm-content` 整面重新开启连字的规则；新增 `liveMonoFacet`、`decoLigature`（`.dci-lp-lig`）与语法排除/转义感知扫描器 `scanLigatures` / `scanLineContent`，仅对光标未触碰且非语法分隔符/非替换区间的连字 token 独立套用 `<span class="dci-lp-lig">`（同一行内光标触碰处局部还原字面、其他连字照常渲染，并在 `</span>` 边界拆断 shaping run），同时补齐多行 `%%...%%` 注释闭合行尾随正文扫描与非行内代码 `\` 转义跳过。
+- **IME 拼写期触发菜单刷新守卫（`src/client/components/EditorPane.tsx`）**：触发菜单打开时按 `Enter` / `Tab` 调用 `flushAndTrack()` 前增加 `!composing` 守卫，避免输入法拼写未上屏时提前刷新草稿。
+
+### 质量与验证
+
+- `scripts/test-unit.mjs` 扩充至 **14 组 / 49 项**测试全部通过（含 7 项属性测试套件），新增 `baseTheme` 全五类连字禁用断言与实时预览 Token 级连字/语法边界/多行注释尾随/反斜杠转义回归断言。
+- `npm run prepublishOnly`（`typecheck` + `test` 49/49 + `check:popup` + `build`）与 `node --check lib/index.js` 全过。
+- `lib/client.js`：`3,565,496 B`（gzip `1,165,376 B` / brotli `974,097 B`），md5 `0a26194f1c3cdb0bf15afbfb9d565c91`，sha256 `da167f8c22596e1e98661d4274ed38538f1fdfdc49780ec715aad23c337c7bc4`。
+
 ## [0.7.0] — 2026-12-17（新增实时预览模式、Mermaid 渲染优化与模型菜单团队面板修复）
 
 ### 新增

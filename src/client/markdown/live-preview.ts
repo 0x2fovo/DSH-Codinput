@@ -3,7 +3,7 @@
  * Pure Markdown scanner + StateField block/inline decorations + ShadowRoot-safe widgets.
  */
 import { Decoration, type DecorationSet, EditorView, WidgetType } from '@codemirror/view';
-import { type EditorState, type Extension, type Range, type SelectionRange, StateField, type Text } from '@codemirror/state';
+import { type EditorState, type Extension, Facet, type Range, type SelectionRange, StateField, type Text } from '@codemirror/state';
 import katex from 'katex';
 import { t } from '../i18n';
 import { activateMarkdown, handleMarkdownClick, renderMarkdown } from './index';
@@ -48,10 +48,13 @@ export type InlineToken =
   | { type: 'wikilink'; from: number; to: number; target: string; display: string; embed: boolean }
   | { type: 'commentInline'; from: number; to: number };
 
+export interface LigatureToken { from: number; to: number }
+
 export interface ParsedDoc {
   blocks: MultiBlock[];
   lines: LineToken[];
   inlines: InlineToken[];
+  ligatures: LigatureToken[];
 }
 
 // ---- Regexes (aligned with extensions.ts / math.ts) ----
@@ -78,6 +81,101 @@ const EMBED_RE = /^!\[\[([^\]\n|]+)(?:\|([^\]\n]+))?\]\]/u;
 const WIKILINK_RE = /^\[\[([^\]\n|]+)(?:\|([^\]\n]+))?\]\]/u;
 
 // ---- Pure Markdown Scanner ----
+
+function isLigatureChar(code: number): boolean {
+  return (
+    code === 33 ||
+    (code >= 35 && code <= 38) ||
+    code === 42 ||
+    code === 43 ||
+    (code >= 45 && code <= 47) ||
+    (code >= 58 && code <= 64) ||
+    code === 94 ||
+    code === 124 ||
+    code === 126
+  );
+}
+
+function scanLigatures(
+  text: string,
+  lineFrom: number,
+  startOffset: number,
+  lineInlines: readonly InlineToken[],
+  out: LigatureToken[],
+): void {
+  const excluded: Array<readonly [number, number]> = [];
+  const codeSpans: Array<readonly [number, number]> = [];
+  const addExcl = (from: number, to: number): void => {
+    const s = Math.max(startOffset, from - lineFrom);
+    const e = Math.min(text.length, to - lineFrom);
+    if (s < e) excluded.push([s, e]);
+  };
+
+  for (const tok of lineInlines) {
+    if (tok.type === 'inlineCode') {
+      addExcl(tok.from, tok.openTo);
+      addExcl(tok.closeFrom, tok.to);
+      const cs = Math.max(startOffset, tok.openTo - lineFrom);
+      const ce = Math.min(text.length, tok.closeFrom - lineFrom);
+      if (cs < ce) codeSpans.push([cs, ce]);
+    } else if (
+      tok.type === 'boldItalic' ||
+      tok.type === 'bold' ||
+      tok.type === 'italic' ||
+      tok.type === 'strike' ||
+      tok.type === 'highlight'
+    ) {
+      addExcl(tok.from, tok.openTo);
+      addExcl(tok.closeFrom, tok.to);
+    } else if (tok.type === 'link') {
+      addExcl(tok.from, tok.openBracketTo);
+      addExcl(tok.closeBracketFrom, tok.to);
+    } else if (tok.type === 'wire') {
+      addExcl(tok.from, tok.labelFrom);
+      addExcl(tok.labelTo, tok.to);
+    } else {
+      addExcl(tok.from, tok.to);
+    }
+  }
+
+  excluded.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const gaps: Array<readonly [number, number]> = [];
+  let cursor = startOffset;
+  for (const [s, e] of excluded) {
+    if (s > cursor) gaps.push([cursor, s]);
+    if (e > cursor) cursor = e;
+  }
+  if (cursor < text.length) gaps.push([cursor, text.length]);
+
+  for (const [segStart, segEnd] of gaps) {
+    let i = segStart;
+    while (i < segEnd) {
+      if (text.charCodeAt(i) === 92 && !isInsideRanges(i, 1, codeSpans)) {
+        i += 2;
+        continue;
+      }
+      if (isLigatureChar(text.charCodeAt(i))) {
+        const runStart = i;
+        while (i < segEnd && isLigatureChar(text.charCodeAt(i))) i += 1;
+        if (i - runStart >= 2) out.push({ from: lineFrom + runStart, to: lineFrom + i });
+        continue;
+      }
+      i += 1;
+    }
+  }
+}
+
+function scanLineContent(
+  text: string,
+  lineFrom: number,
+  startOffset: number,
+  inlines: InlineToken[],
+  ligatures: LigatureToken[],
+): void {
+  const before = inlines.length;
+  scanInlineLine(text, lineFrom, startOffset, inlines);
+  scanLigatures(text, lineFrom, startOffset, inlines.slice(before), ligatures);
+}
 
 function matchInlineCode(src: string, pos: number): { end: number; tickLen: number } | null {
   if (src.charCodeAt(pos) !== 96) return null;
@@ -430,6 +528,7 @@ export function parseLiveMarkdown(doc: Text): ParsedDoc {
   const blocks: MultiBlock[] = [];
   const lines: LineToken[] = [];
   const inlines: InlineToken[] = [];
+  const ligatures: LigatureToken[] = [];
   const coveredLines = new Set<number>();
   const totalLines = doc.lines;
 
@@ -530,7 +629,7 @@ export function parseLiveMarkdown(doc: Text): ParsedDoc {
           endLine: closeLn,
         });
         for (let k = ln; k <= closeLn; k += 1) coveredLines.add(k);
-        if (!fullLine) scanInlineLine(closeLineObj.text, closeLineObj.from, closeIdx + 2, inlines);
+        if (!fullLine) scanLineContent(closeLineObj.text, closeLineObj.from, closeIdx + 2, inlines, ligatures);
         ln = closeLn + 1;
         continue;
       }
@@ -602,7 +701,7 @@ export function parseLiveMarkdown(doc: Text): ParsedDoc {
       const level = hMatch[2].length as 1 | 2 | 3 | 4 | 5 | 6;
       const prefixLen = text.length - hMatch[3].length;
       lines.push({ type: 'heading', line: ln, level, from: lineObj.from, to: lineObj.to, markerTo: lineObj.from + prefixLen });
-      scanInlineLine(text, lineObj.from, prefixLen, inlines);
+      scanLineContent(text, lineObj.from, prefixLen, inlines, ligatures);
       continue;
     }
 
@@ -623,7 +722,7 @@ export function parseLiveMarkdown(doc: Text): ParsedDoc {
         markerFrom: lineObj.from + indentLen,
         markerTo: lineObj.from + prefixLen,
       });
-      scanInlineLine(text, lineObj.from, prefixLen, inlines);
+      scanLineContent(text, lineObj.from, prefixLen, inlines, ligatures);
       continue;
     }
 
@@ -643,7 +742,7 @@ export function parseLiveMarkdown(doc: Text): ParsedDoc {
         bracketTo: lineObj.from + bracketIndex + 3,
         checked: tMatch[3].toLowerCase() === 'x',
       });
-      scanInlineLine(text, lineObj.from, prefixLen, inlines);
+      scanLineContent(text, lineObj.from, prefixLen, inlines, ligatures);
       continue;
     }
 
@@ -659,7 +758,7 @@ export function parseLiveMarkdown(doc: Text): ParsedDoc {
         markerFrom: lineObj.from + indentLen,
         markerTo: lineObj.from + prefixLen,
       });
-      scanInlineLine(text, lineObj.from, prefixLen, inlines);
+      scanLineContent(text, lineObj.from, prefixLen, inlines, ligatures);
       continue;
     }
 
@@ -675,14 +774,14 @@ export function parseLiveMarkdown(doc: Text): ParsedDoc {
         markerFrom: lineObj.from + indentLen,
         markerTo: lineObj.from + prefixLen,
       });
-      scanInlineLine(text, lineObj.from, prefixLen, inlines);
+      scanLineContent(text, lineObj.from, prefixLen, inlines, ligatures);
       continue;
     }
 
-    scanInlineLine(text, lineObj.from, 0, inlines);
+    scanLineContent(text, lineObj.from, 0, inlines, ligatures);
   }
 
-  return { blocks, lines, inlines };
+  return { blocks, lines, inlines, ligatures };
 }
 
 // ---- ShadowRoot KaTeX CSS & Widget Lifecycle ----
@@ -1065,7 +1164,7 @@ function getActiveLines(doc: Text, ranges: readonly SelectionRange[]): Set<numbe
   return set;
 }
 
-function selectionSignature(doc: Text, parsed: ParsedDoc, ranges: readonly SelectionRange[]): string {
+function selectionSignature(doc: Text, parsed: ParsedDoc, ranges: readonly SelectionRange[], mono: boolean): string {
   const parts: string[] = [];
   for (const ln of getActiveLines(doc, ranges)) parts.push(`L${ln}`);
   for (let i = 0; i < parsed.blocks.length; i += 1) {
@@ -1076,6 +1175,12 @@ function selectionSignature(doc: Text, parsed: ParsedDoc, ranges: readonly Selec
     const t = parsed.inlines[i];
     if (rangesOverlap(ranges, t.from, t.to)) parts.push(`I${i}`);
   }
+  if (mono) {
+    for (let i = 0; i < parsed.ligatures.length; i += 1) {
+      const lig = parsed.ligatures[i];
+      if (rangesOverlap(ranges, lig.from, lig.to)) parts.push(`G${i}`);
+    }
+  }
   // Include task prefix touches because cursor on task text keeps widget while cursor on prefix reveals source
   for (let i = 0; i < parsed.lines.length; i += 1) {
     const l = parsed.lines[i];
@@ -1085,7 +1190,9 @@ function selectionSignature(doc: Text, parsed: ParsedDoc, ranges: readonly Selec
   return parts.join(',');
 }
 
+const liveMonoFacet = Facet.define<boolean, boolean>({ combine: (vals) => vals.some(Boolean) });
 const decoSyntax = Decoration.mark({ class: 'dci-lp-syntax' });
+const decoLigature = Decoration.mark({ class: 'dci-lp-lig' });
 const decoHidden = Decoration.replace({});
 const decoBoldItalic = Decoration.mark({ class: 'dci-lp-bold-italic' });
 const decoBold = Decoration.mark({ class: 'dci-lp-bold' });
@@ -1121,9 +1228,11 @@ export function buildDecorations(state: EditorState, parsed: ParsedDoc): Decorat
   const activeLines = getActiveLines(doc, ranges);
   const editable = isEditorEditable(state);
   const raw: RawDeco[] = [];
+  const replaceSpans: Array<readonly [number, number]> = [];
 
   const pushReplace = (from: number, to: number, deco: Decoration) => {
     if (from >= to) return;
+    replaceSpans.push([from, to]);
     raw.push({ from, to, deco, replace: true });
   };
   const pushMark = (from: number, to: number, deco: Decoration) => {
@@ -1289,6 +1398,14 @@ export function buildDecorations(state: EditorState, parsed: ParsedDoc): Decorat
     }
   }
 
+  if (state.facet(liveMonoFacet)) {
+    for (const lig of parsed.ligatures) {
+      if (rangesOverlap(ranges, lig.from, lig.to)) continue;
+      if (replaceSpans.some(([s, e]) => lig.from < e && lig.to > s)) continue;
+      pushMark(lig.from, lig.to, decoLigature);
+    }
+  }
+
   // Sort deterministically & enforce disjoint replace ranges so CM6 RangeSet never throws.
   raw.sort((a, b) => a.from - b.from || a.to - b.to);
   const finalRanges: Array<Range<Decoration>> = [];
@@ -1307,33 +1424,39 @@ interface LivePreviewState {
   parsed: ParsedDoc;
   sig: string;
   editable: boolean;
+  mono: boolean;
   decorations: DecorationSet;
 }
 
 const livePreviewField = StateField.define<LivePreviewState>({
   create(state) {
     const parsed = parseLiveMarkdown(state.doc);
+    const mono = state.facet(liveMonoFacet);
     return {
       parsed,
-      sig: selectionSignature(state.doc, parsed, state.selection.ranges),
+      sig: selectionSignature(state.doc, parsed, state.selection.ranges, mono),
       editable: isEditorEditable(state),
+      mono,
       decorations: buildDecorations(state, parsed),
     };
   },
   update(prev, tr) {
     const editable = isEditorEditable(tr.state);
-    if (!tr.docChanged && !tr.selection && editable === prev.editable) return prev;
+    const mono = tr.state.facet(liveMonoFacet);
+    if (!tr.docChanged && !tr.selection && editable === prev.editable && mono === prev.mono) return prev;
     const parsed = tr.docChanged ? parseLiveMarkdown(tr.state.doc) : prev.parsed;
-    const sig = selectionSignature(tr.state.doc, parsed, tr.state.selection.ranges);
-    if (!tr.docChanged && sig === prev.sig && editable === prev.editable) return prev;
-    return { parsed, sig, editable, decorations: buildDecorations(tr.state, parsed) };
+    const sig = selectionSignature(tr.state.doc, parsed, tr.state.selection.ranges, mono);
+    if (!tr.docChanged && sig === prev.sig && editable === prev.editable && mono === prev.mono) return prev;
+    return { parsed, sig, editable, mono, decorations: buildDecorations(tr.state, parsed) };
   },
   provide: (f) => EditorView.decorations.from(f, (s) => s.decorations),
 });
 
 export function livePreviewExtension(options: { markdownMono?: boolean } = {}): Extension {
-  const cls = options.markdownMono ? 'dci-live-preview dci-live-mono' : 'dci-live-preview';
+  const mono = options.markdownMono === true;
+  const cls = mono ? 'dci-live-preview dci-live-mono' : 'dci-live-preview';
   return [
+    liveMonoFacet.of(mono),
     EditorView.editorAttributes.of({ class: cls }),
     livePreviewField,
     EditorView.domEventHandlers({
@@ -1362,8 +1485,7 @@ export const livePreviewEmptyLabel = (): string => t('preview.empty');
 export const livePreviewStyles = `
 ${markdownStyles}
 ${heavyMarkdownStyles}
-.cm-editor.dci-live-preview.dci-live-mono .cm-scroller,
-.cm-editor.dci-live-preview.dci-live-mono .cm-content {
+.cm-editor.dci-live-preview.dci-live-mono .dci-lp-lig {
   font-variant-ligatures: normal;
   font-feature-settings: 'calt' 1, 'liga' 1;
 }

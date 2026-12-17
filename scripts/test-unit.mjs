@@ -61,7 +61,7 @@ const STUBS = {
 };
 const built = await build({
   stdin: {
-    contents: `${ENTRY_MODS.map(([as, p]) => `export * as ${as} from './src/client/${p}';`).join('\n')}\nexport { EditorState, Text } from '@codemirror/state';`,
+    contents: `${ENTRY_MODS.map(([as, p]) => `export * as ${as} from './src/client/${p}';`).join('\n')}\nexport { EditorState, Text } from '@codemirror/state';\nexport { EditorView } from '@codemirror/view';`,
     resolveDir: rootDir, loader: 'ts',
   },
   write: false, bundle: true, sourcemap: 'inline', format: 'esm', platform: 'node', target: 'es2022', jsx: 'automatic',
@@ -393,7 +393,7 @@ describe('markdown', () => {
     ]);
   });
   it('live-preview: parses blocks/inlines, guards unsafe links/images, reveals on caret & keeps replace ranges disjoint', () => {
-    const { parseLiveMarkdown, buildDecorations, livePreviewExtension } = mod.mdLive;
+    const { parseLiveMarkdown, buildDecorations, livePreviewExtension, livePreviewStyles } = mod.mdLive;
     const sample = [
       '# **Title** `code`',
       '---',
@@ -487,6 +487,54 @@ describe('markdown', () => {
 
     const pTableCallout = parseLiveMarkdown(mod.Text.of(['| A | B |', '| --- | --- |', '> [!note] X | Y', '> body']));
     deq(pTableCallout.blocks.map((b) => [b.type, b.startLine, b.endLine]), [['table', 1, 2], ['callout', 3, 4]]);
+    // Live Preview must not re-enable ligatures on editable .cm-scroller / .cm-content / .cm-line (Chromium 152 shaping bug),
+    // and only enables mono ligatures on isolated .dci-lp-lig mark tokens and static table/callout widgets.
+    eq(/\.dci-live-mono\s+\.cm-(?:scroller|content|line)\b/.test(livePreviewStyles), false);
+    ok(livePreviewStyles.includes('.cm-editor.dci-live-preview.dci-live-mono .dci-lp-lig'));
+    ok(livePreviewStyles.includes(".dci-lp-block[data-lp-kind='table']") && livePreviewStyles.includes("'calt' 1, 'liga' 1"));
+
+    const ligDoc = 'a -> b == c > d';
+    const pLig = parseLiveMarkdown(mod.Text.of([ligDoc]));
+    deq(pLig.ligatures, [{ from: 2, to: 4 }, { from: 7, to: 9 }]);
+    const collectLigMarks = (src, anchor, markdownMono = true) => {
+      const st = mod.EditorState.create({ doc: src, selection: { anchor }, extensions: [livePreviewExtension({ markdownMono })] });
+      const decos = buildDecorations(st, parseLiveMarkdown(st.doc));
+      const spans = [];
+      decos.between(0, src.length, (from, to, val) => {
+        if (val.spec?.class === 'dci-lp-lig') spans.push([from, to]);
+      });
+      return spans;
+    };
+    // Caret inside `->` keeps `->` literal while `==` on the same active line still gets `.dci-lp-lig`
+    deq(collectLigMarks(ligDoc, 3, true), [[7, 9]]);
+    // Caret on `c` renders both `->` and `==` on the same line
+    deq(collectLigMarks(ligDoc, 11, true), [[2, 4], [7, 9]]);
+    // `markdownMono: false` emits no ligature marks
+    deq(collectLigMarks(ligDoc, 11, false), []);
+    // Replaced `==` highlight delimiters do not get `.dci-lp-lig`, while `->` does
+    deq(collectLigMarks('==mark== -> x', 13, true), [[9, 11]]);
+
+    // Finding 1: ligatures adjacent to formatting/atomic delimiters stay intact & do not cross syntax boundaries
+    deq(collectLigMarks('**->** x', 8), [[2, 4]]);
+    deq(collectLigMarks('**a**->b', 8), [[5, 7]]);
+    deq(collectLigMarks('$x$==$y$', 8), [[3, 5]]);
+    deq(collectLigMarks('%%c%%->y', 8), [[5, 7]]);
+    deq(collectLigMarks('**a *->* b**', 12), [[5, 7]]);
+    deq(collectLigMarks('x ==a->== y', 4), [[5, 7]]);
+
+    // Finding 2: revealed syntax delimiters, link URLs, and inline math source stay literal
+    for (const [doc, anchor] of [['==mark==', 4], ['**bold**', 4], ['~~del~~', 3], ['%%note%%', 4], ['[link](https://a.test/x--y)', 2], ['$a -> b$', 1]]) {
+      deq(collectLigMarks(doc, anchor), []);
+    }
+    deq(collectLigMarks('[a -> b](https://a.test/x--y)', 2), [[3, 5]]);
+
+    // Finding 3: trailing text on closing line of multi-line commentBlock scans ligatures
+    deq(collectLigMarks('%%\nhidden\n%% a -> b\nend', 22), [[15, 17]]);
+
+    // Finding 4: backslash-escaped operators do not form ligatures outside inline code
+    deq(collectLigMarks('a \\-> b', 0), []);
+    deq(collectLigMarks('\\*-> b', 6), [[2, 4]]);
+    deq(collectLigMarks('\\\\-> b', 6), [[2, 4]]);
   });
   it('prefs: defaultLive defaults to false, stays mutually exclusive with defaultPreview & normalizes invalid inputs', () => {
     env.storage.clear(); mod.prefs.resetPrefsCache();
@@ -711,6 +759,18 @@ describe('cm & attachments', () => {
       eq(reqMeasureCount, 1); d2(); eq(listeners.get('animationend').size, 0);
       for (const k of Object.keys(orig)) eq(view[k], orig[k]);
     } finally { globalThis.window.getComputedStyle = prevCs; }
+  });
+  it('baseTheme disables ligatures across .cm-scroller, .cm-content and .cm-line', () => {
+    const st = mod.EditorState.create({ doc: 'a->b', extensions: mkExts() });
+    const css = st.facet(mod.EditorView.styleModule).map((m) => m.getRules()).join('\n');
+    for (const sel of ['.cm-scroller', '.cm-content', '.cm-line']) {
+      const ruleMatch = new RegExp(`\\${sel}\\s*\\{[^}]*\\}`).exec(css);
+      ok(ruleMatch, `expected rule for ${sel}`);
+      ok(ruleMatch[0].includes('font-variant-ligatures: none'), `${sel} missing font-variant-ligatures: none`);
+      for (const tag of ['"liga" 0', '"calt" 0', '"clig" 0', '"dlig" 0', '"hlig" 0']) {
+        ok(ruleMatch[0].includes(tag), `${sel} missing ${tag}`);
+      }
+    }
   });
 });
 

@@ -4,7 +4,7 @@
 
 1. **自动静态与单测门禁**（`npm run prepublishOnly` / `.github/workflows/ci.yml`）：
    - `npm run check:popup`（`scripts/check-popup-contract.mjs`）：源码级架构与宿主契约自检（座位镜像、自适应浮层宿主、ShadowRoot 隔离、rc.3 注入面与构建 external 断言）。
-   - `npm test`（`scripts/test-unit.mjs`）：14 组 / 48 项测试（41 项零依赖单元测试 + `scripts/pbt/` 下 7 组基于 `fast-check` 的属性测试套件），覆盖实时预览解析、`defaultLive` 互斥归一化、`keyed` 子槽、Mermaid SVG 缓存、快捷键与偏好、Markdown 安全、3D 悬浮与归位区几何、FLIP 过渡及编辑器文件拖放拦截。
+   - `npm test`（`scripts/test-unit.mjs`）：14 组 / 49 项测试（42 项零依赖单元测试 + `scripts/pbt/` 下 7 组基于 `fast-check` 的属性测试套件），覆盖实时预览解析、`defaultLive` 互斥归一化、`keyed` 子槽、Mermaid SVG 缓存、快捷键与偏好、Markdown 安全、3D 悬浮与归位区几何、FLIP 过渡及编辑器文件拖放拦截。
    - `npm run build`（`scripts/build.mjs`）：生产压缩构建 + `node --check` 语法自检；CI 同时检查 `git status --porcelain -- lib/`，确保入库的 `lib/client.js` 与当前源码构建结果逐字节一致（源码安装用户直接消费该产物）。
    - `npm run typecheck`（`tsc --noEmit`）：TypeScript 类型检查。
 2. **隔离宿主 CDP 运行时探针**（`scripts/verify/`）：
