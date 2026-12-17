@@ -215,10 +215,10 @@ export function renderSlotEntry(
 }
 
 export function renderChildSlot(
-  kind: 'single-inline' | 'list',
+  kind: 'single-inline' | 'list' | 'keyed',
   entries: readonly unknown[],
   ownerProps: Record<string, unknown>,
-  options: { fallback?: React.ReactNode } | undefined,
+  options: { fallback?: React.ReactNode; entryKey?: string } | undefined,
   ctx: { sessionId: string; standard: Record<string, unknown> | undefined },
 ): React.ReactNode {
   const { sessionId, standard } = ctx;
@@ -226,6 +226,17 @@ export function renderChildSlot(
     const entry = firstComponentEntry(entries);
     const resolvedInject = entry ? resolveSlotInject(entry, sessionId) : undefined;
     if (!entry || resolvedInject?.failed) return options?.fallback ?? null;
+    return renderSlotEntry(entry, `child:${entryId(entry, 0)}`, { sessionId, standard, ownerProps, resolvedInject });
+  }
+  if (kind === 'keyed') {
+    const entry = entries.find(candidate => {
+      const rec = candidate as SlotEntryLike | null | undefined;
+      return rec !== null && rec !== undefined
+        && rec.options?.key === options?.entryKey
+        && isRenderableComponent(rec.component);
+    }) as SlotEntryLike | undefined;
+    const resolvedInject = entry ? resolveSlotInject(entry, sessionId) : undefined;
+    if (entry === undefined || resolvedInject?.failed) return options?.fallback ?? null;
     return renderSlotEntry(entry, `child:${entryId(entry, 0)}`, { sessionId, standard, ownerProps, resolvedInject });
   }
   const rows = listRows(entries);
