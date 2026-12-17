@@ -2,6 +2,27 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.7.0] — 2026-12-17（新增实时预览模式、Mermaid 渲染优化与模型菜单团队面板修复）
+
+### 新增
+
+- **实时预览模式（Live Preview，Typora / Obsidian 风格行内编辑与预览）**：
+  - 新增 `src/client/markdown/live-preview.ts`（纯 Markdown 扫描器、`StateField` 块级/行内装饰与 ShadowRoot 安全组件），支持标题、任务列表、列表、引用、分割线、代码块、数学公式（KaTeX）、表格、Callout、行内样式、链接/图片、Wikilink 与注释等即时渲染，光标进入自动展开源码。
+  - 在 `cm.ts`、`EditorPane.tsx`、`CodinputSurface.tsx`、`prefs.ts`、`settings.tsx`、`i18n.ts`、`icons.tsx` 接入实时预览切换开关、工具栏图标与默认模式偏好（`defaultLive`，与分屏预览 `defaultPreview` 互斥归一化）。
+- **属性测试（Property-Based Testing）套件**：新增 `scripts/pbt/` 下的 7 组基于 `fast-check` 的属性测试与测试替身（覆盖构建/样式、编辑器/输入面、字体/3D 几何、快捷键/触发器/偏好、Markdown 安全、槽位/提交状态与浮层生命周期），并接入 `scripts/test-unit.mjs`。
+
+### 修复
+
+- **Mermaid SVG 净化与渲染闪烁修复（`src/client/markdown/mermaid.ts`、`sanitize.ts`）**：按主题与源码缓存已渲染 SVG 并支持同步水合（卸载时自动清理），消除编辑与切换过程中的图表闪烁；加固 SVG 净化规则与安全 URL/HTML 转义边界。
+- **实时预览解析与状态同步修复（`live-preview.ts`、`cm.ts`、`EditorPane.tsx`、`CodinputSurface.tsx`、`prefs.ts`）**：修复复杂语法解析边界、危险链接/图片拦截、装饰替换范围不重叠约束以及编辑器状态同步问题。
+- **修复 DSH 0.3.0-rc.3 模型菜单「智能体团队协作」二级面板空白（PR #22，贡献者 `@tryqylz`）**：`ModelSlot.tsx` 补齐 `conversation.input.model.pane` 子槽转发，`slotEntry.tsx` 新增 `keyed` 分支并补充 `findKeyedEntry` 类型守卫、空 `entryKey` 防误匹配、React `key` 隔离（`child:${entry.options?.id ?? entryKey}`）与 `EntryBoundary` 错误回退。
+
+### 质量与验证
+
+- `scripts/test-unit.mjs` 扩充至 **14 组 / 48 项**测试全部通过（含 7 项属性测试套件）。
+- `npm run prepublishOnly`（`typecheck` + `test` 48/48 + `check:popup` + `build`）与 `node --check lib/index.js` 全过。
+- `lib/client.js`：`3,563,945 B`（gzip `1,164,757 B` / brotli `974,701 B`），md5 `2690c6b230d5ab57eb59ce2216b13bf0`，sha256 `376849924a685588d3012544ff34cd1933191a6152dbd37a700fa70b5381042a`。
+
 ## [0.6.5] — 2026-12-14（全量架构重构、运行时与无障碍修复及全仓库深度瘦身）
 
 ### 修复

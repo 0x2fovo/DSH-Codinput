@@ -42,6 +42,7 @@
 ### 编辑器与性能
 
 - **CodeMirror 6**：3 位定宽行号（可关）、当前行高亮、软换行、`Tab` 缩进与行列指示；始终按字面字符渲染（禁用字体连字，避免 `->`、`//` 因宿主 shaping 差异误判丢字）。
+- **实时预览模式（Live Preview）**：在 CodeMirror 6 内提供 Typora / Obsidian 风格的行内编辑与即时预览，支持标题、任务清单、列表、引用、分割线、代码块、KaTeX 公式、表格、Callouts、行内样式、链接/图片、Wikilink 与注释渲染；光标进入对应语法范围时自动展开源码编辑，组件全部隔离在 ShadowRoot 内，并与分屏预览互斥切换。
 - **编辑 + 预览分屏**：严格 50/50 对半布局；预览仅在开启时计算、停手后刷新，滚动同步去抖。
 - **长对话 / 长草稿稳定 60 fps**：编辑器与行列指示隔离在 open ShadowRoot 内并采用原生合成器光标；热输入路径零 React 重渲染与整篇字符串分配，草稿按需同步官方输入机，自动增高态连按 `Enter` / `Backspace` 稳高不掉帧。
 
@@ -49,7 +50,7 @@
 
 尽量直接镜像官方组件与平台原语，而非重复造轮子：
 
-- **模型与权限**：直接渲染官方 `ModelSelect`（与 `/model` 共用同一模型目录），镜像官方权限选择器（含完全权限风险确认）与计划 chip。
+- **模型与权限**：直接渲染官方 `ModelSelect`（与 `/model` 共用同一模型目录），完整转发 `.label`、`.options` 与按键匹配的 `.pane`（`conversation.input.model.pane`）子槽以兼容 DSH `0.3.0-rc.3` 二级面板（如「智能体团队协作」），并镜像官方权限选择器（含完全权限风险确认）与计划 chip。
 - **`/` `@` 与指令弹层**：完整走官方触发管线（`MenuView` / `PopupSelectView`）；普通形态与官方几何一致，悬浮 / 侧栏形态由自适应宿主四向选位（不裁剪、不遮挡编辑区）；`/codinput` 按字典序排在指令节首。
 - **工具行、语音与快捷键**：`+` 指令钮、官方语音按钮（桌面版启用语音插件时自动镜像）、独立发送/停止钮、失败轮次「继续生成 / 重试」三角、官方 `Tooltip` 与窄容器自适应间距；发送 / 换行快捷键支持**任意组合录制**（默认 `Enter` 换行、`Ctrl+Enter` 发送）。
 - **附件与粘贴路由**：镜像官方 `ComposerAttachments`（缩略图 / 原图灯箱、文件卡、进度与重试、拖放浮层），支持 slash「添加 · 文件」、粘贴（含文档级粘贴路由）与拖放。
@@ -57,17 +58,17 @@
 
 ### Markdown 渲染（离线零请求）
 
-预览区与用户消息气泡共用同一套渲染管线：
+实时预览、分屏预览与用户消息气泡共用同一套渲染管线与安全基线：
 
 - **GFM & Obsidian**：列对齐与宽表横滚、任务清单、删除线、自动链接、脚注；8 类可折叠 Callouts（浅深色对比度达标）、`==高亮==`、`%%注释%%`、`[[wikilink|别名]]`（点击复制目标）、`![alt|300](url)` 与官方大图灯箱。
-- **代码、公式与图表**：`highlight.js` 46 种语言高亮 + 复制按钮；`KaTeX` 行内/块级公式（20 个 woff2 字体内联 data URI，**零网络请求**）；`Mermaid` 12 类常用图表（可见时懒渲染、跟随浅深色主题，错误或未内置类型回退源码提示）。
+- **代码、公式与图表**：`highlight.js` 46 种语言高亮 + 复制按钮；`KaTeX` 行内/块级公式（20 个 woff2 字体内联 data URI，**零网络请求**）；`Mermaid` 12 类常用图表（可见时懒渲染、按主题与源码缓存 SVG 并支持同步水合，消除编辑与切换闪烁；错误或未内置类型回退源码提示）。
 - **正文连字与即时开关**：预览与用户消息可选等宽连字字体（默认开，编辑器保持字面）；关闭「用户消息 Markdown 渲染」即时还原官方纯文本。
 - **安全基线**：原始 HTML 一律转义（防伪造引用 chip）、外链 `target=_blank rel=noopener noreferrer`、拦截 `javascript:` / `data:` 协议、KaTeX `trust: false`、Mermaid SVG 经 DOMPurify 净化。
 
 ### 底部状态栏与设置
 
 - **底部状态栏（原位常驻，彻底交回官方槽位）**：`conversation.composer.dock` 固定锚定在对话区底部原位，不随普通 / 悬浮 / 侧栏切换移动或卸载重挂（拖动归位虚框自动避让状态栏，窄窗自动折行防叠字）。完整保留官方 `[data-composer-dock="true"]` 与 `<div data-slot="conversation.composer.dock">` 结构，不再自绘统计胶囊，无缝兼容官方统计行、`dsh-desktop-statusbar`（替换型状态栏）与 `dsh-cost-meter`（追加型费用统计）等第三方插件；仅保留官方硬编码非槽位的上下文占用小圈（可被替换型插件按官方选择器自动接管）。
-- **设置 → Codinput**：接管开关、用户消息 Markdown、行号、Markdown 等宽连字、**3D 悬浮**、编辑器字体、快捷键录制、默认视图与一键恢复默认设置；接管关闭时，**打开右侧栏 Codinput 标签即自动启用**。
+- **设置 → Codinput**：接管开关、用户消息 Markdown、行号、Markdown 等宽连字、**3D 悬浮**、编辑器字体与字号（`11–24` px）、快捷键录制、默认视图（源码 / 实时预览 / 编辑 + 预览分屏）与一键恢复默认设置；接管关闭时，**打开右侧栏 Codinput 标签即自动启用**。
 
 ### 架构分工：官方镜像 vs 复刻官方 vs 插件自有
 
@@ -75,7 +76,7 @@
 | --- | --- | --- |
 | 模型 / 权限 / 计划 / 语音 / 附件行 / `/` `@` 菜单与弹层 / 底部统计栏 `composer.dock` / Tooltip / 原图灯箱 | **官方镜像** | 直接镜像官方 slot 条目或调用宿主 `@deepseek-ai/dsh-client-ui-primitives` 原语 |
 | 普通形态卡片外壳、工具行框架与 `+`/发送/停止钮、附件入口逻辑、上下文占用小圈、设置页控件、用户消息气泡外壳 | **复刻官方** | 对应 JSX 位于官方私有组件内部且不导出，按官方 CSS / token / 语义逐值复刻并接入官方状态源 |
-| CodeMirror 6 编辑器（ShadowRoot 隔离）、编辑/预览分屏、悬浮/3D 悬浮/侧栏形态与四向自适应宿主、Markdown 管线、快捷键录制器 | **插件自有** | 宿主无对应能力，外观色彩取自官方 `--dsw-*` token |
+| CodeMirror 6 编辑器（ShadowRoot 隔离）、实时预览（Live Preview）、编辑/预览分屏、悬浮/3D 悬浮/侧栏形态与四向自适应宿主、Markdown 管线、快捷键录制器 | **插件自有** | 宿主无对应能力，外观色彩取自官方 `--dsw-*` token |
 
 ## 安装
 
@@ -108,7 +109,7 @@ dsh plugin --profile desktop add dsh-codinput
   dsh plugin --profile desktop add link:/abs/path/to/DSH-Codinput
   ```
 
-- **手写 profile 配置**（`~/.dsh/profiles/desktop/package.json`）：将 `"dsh-codinput": "^0.6.5"` 加入 `dependencies`、将 `"dsh-codinput"` 追加到 `dsh.profile.bundles` 末尾，执行 `dsh plugin --profile desktop install` 后重启桌面版。
+- **手写 profile 配置**（`~/.dsh/profiles/desktop/package.json`）：将 `"dsh-codinput": "^0.7.0"` 加入 `dependencies`、将 `"dsh-codinput"` 追加到 `dsh.profile.bundles` 末尾，执行 `dsh plugin --profile desktop install` 后重启桌面版。
 
 ## 主题 / 皮肤
 
@@ -125,7 +126,7 @@ Codinput 不自带配色，全部颜色继承自宿主的 `--dsw-*` 设计 token
 npm install              # 安装开发依赖（打包与类型检查）
 npm run build            # 契约自检 + 构建压缩版 lib/client.js
 npm run build:dev        # 构建带内联 sourcemap 的开发产物
-npm test                 # 运行零依赖单元测试（13 组 / 37 项）
+npm test                 # 运行单元测试与属性测试（14 组 / 48 项，含 scripts/pbt/ 7 组 PBT）
 npm run typecheck        # TypeScript 类型检查
 npm run prepublishOnly   # 完整发布门禁（typecheck + test + build，含 check:popup）
 ```
