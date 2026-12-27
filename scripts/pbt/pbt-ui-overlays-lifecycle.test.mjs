@@ -799,11 +799,11 @@ describe('BUG-35: UserMessageMarkdown image/{attachment}/question-reply/copy-tim
           );
           try {
             const trigger = mounted.container.querySelector('.dci-gauge-trigger');
-            if (!Number.isFinite(contextWindow) || contextWindow <= 0) {
-              assert.ok(trigger === null, 'expected null render for invalid contextWindow');
+            const used = projectedTokens ?? pressureTokens;
+            if (!Number.isFinite(contextWindow) || contextWindow <= 0 || used === undefined) {
+              assert.ok(trigger === null, 'expected null render for invalid contextWindow or missing token count');
             } else {
               assert.ok(trigger);
-              const used = projectedTokens ?? pressureTokens ?? 0;
               const expectedPct = Math.min(100, Math.max(0, Math.round((used / contextWindow) * 100)));
               assert.ok(trigger.textContent.includes(`${expectedPct}%`));
             }
