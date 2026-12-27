@@ -67,6 +67,7 @@ for (const kind of ['single-inline', 'list', 'keyed']) {
   check(new RegExp(`renderChildSlot\\(\\s*["']${kind}["']`).test(s.modelSlot), `ModelSlot must synthesize child slot "${kind}" via renderChildSlot`);
 }
 check(/conversation\.input\.model\.pane/.test(s.modelSlot), 'ModelSlot must forward the conversation.input.model.pane keyed child slot');
+check(/conversation\.input\.model\.teamIcon/.test(s.modelSlot), 'ModelSlot must forward the conversation.input.model.teamIcon single-inline child slot');
 // 4. 官方原语 external 与 package.json dsh.client.external 对齐
 check(/["']@deepseek-ai\/dsh-client-ui-primitives["']/.test(s.buildScript), 'build.mjs must mark @deepseek-ai/dsh-client-ui-primitives as external');
 check(Array.isArray(dshExternal) && dshExternal.join(',') === 'react,react-dom', 'package.json dsh.client.external must be ["react", "react-dom"]');

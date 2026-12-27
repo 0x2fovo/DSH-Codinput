@@ -23,7 +23,7 @@ const OMIT_VIEW_KEYS = ['useTabInfo', 'info', 'running', 'steeringAvailable', 'c
 export const sidebarTabDefinition = (): Record<string, unknown> => ({
   id: SIDEBAR_TAB_ID, kind: SIDEBAR_TAB_KIND, priority: 'extension',
   title: () => 'Codinput', keepMounted: true,
-  guide: [{ order: 0, title: () => 'Codinput', description: () => t('side.guideDesc'), icon: IconBrandLogo }],
+  guide: [{ id: 'codinput', order: 0, title: () => 'Codinput', description: () => t('side.guideDesc'), icon: IconBrandLogo }],
 });
 const keyedReg = (name: string, component: unknown): { options: SlotRegisterOptions; component: unknown } => ({
   options: { name, key: SIDEBAR_TAB_ID, registrant: PLUGIN_ID }, component,
@@ -104,8 +104,10 @@ function SidebarCodinputView(
     <div className="dci-side-body">
       <CodinputSurface
         sessionId={sessionId} state={state} actions={inputActions} useProjection={useProjection}
-        inputStandard={inputStandard} running={running} steeringAvailable={steeringAvailable}
-        continueState={continueState} registerFileIntake={barInjected?.registerFileIntake}
+        useAccess={props.useAccess} inputStandard={inputStandard} running={running}
+        steeringAvailable={steeringAvailable} continueState={continueState}
+        resumeQueue={barInjected?.resumeQueue} stopShortcut={barInjected?.stopShortcut}
+        registerFileIntake={barInjected?.registerFileIntake}
         occurrence={barInjected?.occurrence} disabled={barInjected?.disabled}
         blocked={barInjected?.blocked} placeholder={barInjected?.placeholder} side={true}
       />

@@ -37,7 +37,7 @@ function startMockLlm() {
   })
 }
 
-function ensureWorkspace(hostHome) {
+export function ensureWorkspace(hostHome) {
   const storePath = join(hostHome, 'storages', 'workspace.json')
   if (existsSync(storePath)) {
     try {

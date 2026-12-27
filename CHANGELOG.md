@@ -2,6 +2,35 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.7.3] — 2026-12-27（适配 `@deepseek-ai/dsh@0.4.0-rc.1`、自绘 UI 像素级对齐与健壮性加固）
+
+### 新增与适配
+
+- **DSH `0.4.0-rc.1` 宿主契约适配（`src/client/sidebar.tsx`、`ModelSlot.tsx`、`attachments.ts`、`barinject.ts`、`CodinputBar.tsx`、`CodinputSurface.tsx`、`Toolbar.tsx`、`host-types.ts`、`slotEntry.tsx`）**：
+  - 侧栏 `guide[0]` 补齐必填字段 `id: 'codinput'` 并透传 `useAccess` / `resumeQueue` / `stopShortcut`；`ModelSlot` 补齐 `conversation.input.model.teamIcon` 子槽转发（Agent Team 图标），同步纳入 `scripts/check-popup-contract.mjs` 合约校验。
+  - `addFilesToDraft` 按会话快照 `subagent` 状态向 `createDrafts` 传递第 3 参数 `uploadImages`（普通会话 `true`、子代理 `false`）。
+  - 新增 `extractOfficialBarInject` 安全读取被遮蔽的官方 `conversation.composer.bar` 条目注入面（`retry` / `resumeQueue` / `registerFileIntake` / `stopShortcut`），支持瞬时抛错后重试恢复；在 `BAR_OMIT_KEYS` 中隔离 `resumeQueue` 与 `stopShortcut`。
+  - 接入 `useAccess` RBAC（`session/prompt`、`session/cancel`、`session/resumeQueue`、`fileUploads/upload`）、文件/图片上传中发送禁用守卫、`accessory` 插槽以及 Hero 无工作区时的 `onRequestWorkspace` / `workspacePickerOpen` 触发态（含 `role="button"`、`aria-label` 与 `inert` 时禁用图标按钮和隐藏拖拽区）。
+- **自绘 UI 与官方 `0.4.0-rc.1` 像素级对齐（`src/client/styles.ts`、`StatsRow.tsx`、`i18n.ts`）**：
+  - 对齐新圆角体系（`sm:8 / md:12 / lg:16 / xl:20 / panel:28`）、32px 圆形 `+`/`↑` 按钮、工具栏间距、紧凑 34px 菜单项/单元格节奏、工作区触发态虚线边框、`--dsw-specific-file-upload-track` 附件进度条、设置页行距与轮廓按钮描边、用户消息气泡内联代码/附件圆角，并将悬停规则统一包裹在 `@media (hover: hover)` 内。
+  - 对齐 `ContextGauge` 字号/字重、Tooltip `delayMs={200}`、图表色值（`--dsw-alias-chart-{system,tools,messages}`）、标题语序拆分、`shortTokens` 舍入及中英文文案（`{percent} of context used`、`Messages`、队列恢复提示）。
+
+### 修复
+
+- **对抗审查发现的边界与状态健壮性修复（`CodinputSurface.tsx`、`StatsRow.tsx`、`useSnapshot.ts`、`CodinputBar.tsx`）**：
+  - 拆分 `CodinputSurfaceWithAccess` / `CodinputSurfaceCore`，消除 `useAccess` 在 `undefined` 与 hook 函数间切换时违反 React Rules of Hooks 的崩溃风险。
+  - 为 `onResumeQueue` 增加代际守卫 `resumeGenRef`，修复跨会话切换时旧会话 promise 结束提前解除新会话按钮禁用的竞态。
+  - 修复 `ContextGauge` 在 `0%` 占用时因 `min-width: 2px` 画出 3 条细线的问题，以及 `projectedTokens`/`pressureTokens` 均缺失时误显示 `0%` 的问题。
+  - `useSnapshot` 增加数组浅相等引用稳定化，防止每次返回新数组引用的 `HostObservable`（如 `stopShortcut`）触发 `useSyncExternalStore` 无限重渲染。
+- **验证探针适配 `0.4.0-rc.1`（`scripts/verify/probe.mjs`、`lib/probe-core.mjs`、`lib/seed-sessions.mjs`）**：适配预置默认工作区、延迟弹出的「预览版说明」弹窗、Hero 工作区选择与右栏新快捷键 `Ctrl+Alt+B`（保留 `Ctrl+Shift+B` 回退）。
+
+### 质量与验证
+
+- `scripts/test-unit.mjs` 扩充至 **14 组 / 51 项**测试全部通过（含全部 7 组 PBT 套件及新增 `extractOfficialBarInject` / `addFilesToDraft(uploadImages)` 单测）。
+- 实机 `dsh 0.4.0-rc.1` + Headless Edge CDP 验证：`probe.mjs` **23/23 通过**、`probe-switch.mjs` **6/6 通过**，零插件/控制台错误。
+- `npm run typecheck`、`npm run check:popup`、`npm test`（51/51）、`npm run build` 与 `node --check lib/index.js` 全过。
+- `lib/client.js`：`3,579,072 B`（gzip `1,168,427 B` / brotli `977,740 B`），md5 `7f7727c6eef34a1abc4563fe0bb974e5`，sha256 `73ad9c087a0e1970a2d6f70907f713fb139813a01918bab4a77319e67b29c136`。
+
 ## [0.7.2] — 2026-12-17（设置页结构重整、字体与连字独立控制、Mermaid 亮色主题修正与 README 实时预览截图更新）
 
 ### 变更与优化

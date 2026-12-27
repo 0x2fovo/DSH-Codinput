@@ -585,6 +585,22 @@ describe('sideinput & barinject', () => {
     eq(getBarInjected('sA'), f2);
     clearBarInjected('sA', f2); eq(getBarInjected('sA'), undefined);
   });
+  it('extractOfficialBarInject reads shadowed official bar inject face safely', () => {
+    const { extractOfficialBarInject } = mod.barinject;
+    const retry = () => {};
+    const resumeQueue = async () => {};
+    const registerFileIntake = () => () => {};
+    const stopShortcut = { getSnapshot: () => ['Escape'], subscribe: () => () => {} };
+    const entries = [
+      { registrant: 'dsh-codinput', options: { priority: -1 }, inject: () => ({ retry: () => {} }) },
+      { registrant: 'official', options: { priority: 0 }, inject: (sid) => ({ retry, resumeQueue, registerFileIntake, hooks: { stopShortcut }, sid }) },
+    ];
+    const got = extractOfficialBarInject(entries, 's1');
+    ok(got !== null);
+    deq([got.retry, got.resumeQueue, got.registerFileIntake, got.stopShortcut], [retry, resumeQueue, registerFileIntake, stopShortcut]);
+    eq(extractOfficialBarInject([{ registrant: 'official', inject: () => { throw new Error('boom'); } }], 's1'), null);
+    eq(extractOfficialBarInject([{ registrant: 'dsh-codinput', inject: () => ({ retry }) }], 's1'), null);
+  });
 });
 
 describe('float3d, float-dock & float-flip', () => {
@@ -720,6 +736,28 @@ describe('cm & attachments', () => {
     deq([dispatch(view1), dispatch(view2)], [false, true]);
     clearEditorHooks(view2, h2);
   });
+  it('addFilesToDraft passes uploadImages=true for ordinary sessions and false for subagents', () => {
+    const { addFilesToDraft } = mod.attachments;
+    const { stash } = mod.services;
+    const prevConv = stash.conversation, prevSess = stash.sessions;
+    const calls = [];
+    let subagent = null;
+    try {
+      stash.sessions = { binding: () => ({ session: { getSnapshot: () => ({ subagent }) } }) };
+      stash.conversation = {
+        createDrafts: (sid, files, uploadImages) => { calls.push({ sid, count: files.length, uploadImages }); return [{ kind: 'image', id: 'd1', file: files[0] }]; },
+        releaseDraftAttachments: () => {},
+      };
+      const actions = { addAttachments: () => true };
+      eq(addFilesToDraft('s1', actions, [{ name: 'a.png' }]), true);
+      subagent = { address: { mode: 'continuable' } };
+      eq(addFilesToDraft('s2', actions, [{ name: 'b.png' }]), true);
+      deq(calls, [{ sid: 's1', count: 1, uploadImages: true }, { sid: 's2', count: 1, uploadImages: false }]);
+    } finally {
+      stash.conversation = prevConv;
+      stash.sessions = prevSess;
+    }
+  });
   it('installEditor3dCompat flattens measure, unprojects coords, guards nesting & cleans up', () => {
       const { installEditor3dCompat } = mod.cm, prevCs = globalThis.window.getComputedStyle;
     try {
@@ -841,11 +879,11 @@ describe('fonts & i18n', () => {
     let active = 'zh', unsubs = 0, emits = 0;
     const mkHost = (getAct, onSub, onUn) => ({ register: () => () => onUn?.(), bind: () => (k) => k, getSnapshot: () => ({ active: getAct() }), subscribe: (fn) => (onSub?.(fn), () => onUn?.()) });
     const off1 = installI18n(mkHost(() => active, (fn) => subs.push(fn), () => { unsubs += 1; }));
-    deq([t('tool.context', { percent: 42 }), tOptional('nonexistent.key')], ['上下文已用 42%', undefined]);
+    deq([t('tool.context', { percent: '42%' }), tOptional('nonexistent.key')], ['上下文已用 42%', undefined]);
     const unsub = subscribeI18n(() => { emits += 1; });
     subs[0](); eq(emits, 0);
     active = 'en'; subs[0]();
-    deq([emits, t('tool.context', { percent: 42 })], [1, '42% context used']);
+    deq([emits, t('tool.context', { percent: '42%' })], [1, '42% of context used']);
     unsub();
     const off2 = installI18n(mkHost(() => 'zh'));
     eq(unsubs, 3);

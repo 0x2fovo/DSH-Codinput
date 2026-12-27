@@ -7,6 +7,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { TIMEOUTS, assertMenu, assertPopup, sleep } from './lib/probe-core.mjs'
 import { checkNoPluginErrors, runProbe } from './lib/runner.mjs'
+import { ensureWorkspace } from './lib/seed-sessions.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 
@@ -15,6 +16,7 @@ const exitCode = await runProbe({
   usage: 'node scripts/verify/probe.mjs [--url <host-url>] [--keep-open] [--headful]',
   repoDir: resolve(HERE, '..', '..'), outDir: join(HERE, 'out'),
   latestFilename: 'latest.json', stampedPrefix: 'probe', finalShotName: 'probe-last',
+  beforeStartHost: async (prepared) => { ensureWorkspace(prepared.hostHome) },
   run: async ({ probe, page, host }) => {
     await page.navigate(host.url); await probe.waitReady('initial load'); await probe.resetEnvironment()
 

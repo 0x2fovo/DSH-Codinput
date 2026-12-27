@@ -90,14 +90,58 @@ export class Probe {
   mouse(type, x, y, extra = {}) { return this.page.send('Input.dispatchMouseEvent', { type, x, y, ...extra }) }
   async settle(ms) { await this.helpers(); await sleep(ms) }
   async dismissDialogs() {
-    const expr = `(() => { const d = document.querySelector("[role=dialog]"); if (!d) return false;
-      const bs = [...d.querySelectorAll("button")];
-      (bs.find((b) => !(b.innerText || "").trim()) || bs.find((b) => /继续|稍后|关闭/.test(b.innerText || "")) || bs[0])?.click(); return true })()`
-    for (let i = 0; i < 4 && (await this.ev(expr)); i++) await sleep(450)
+    const expr = `(() => {
+      const dialogs = [...document.querySelectorAll("[role=dialog], [role=alertdialog], dialog")]
+      for (const d of dialogs) {
+        const bs = [...d.querySelectorAll("button")]
+        const target = bs.find((b) => /继续|Continue|稍后|关闭|知道了|Skip|Later|Close/i.test((b.innerText || "").trim()))
+          || bs.find((b) => !(b.innerText || "").trim())
+          || bs[0]
+        if (target) { target.click(); return true }
+      }
+      const btn = [...document.querySelectorAll("button")].find((b) => /^(继续|Continue)$/.test((b.innerText || "").trim()))
+      if (btn) { btn.click(); return true }
+      return false
+    })()`
+    for (let i = 0; i < 6; i++) {
+      if (await this.ev(expr)) await sleep(450)
+      else if (i < 3) await sleep(500)
+      else break
+    }
+  }
+  async ensureSessionSelected() {
+    const readyExpr = '!!document.querySelector(".dci-card[data-session-id]") && !document.querySelector(".dci-card[data-workspace-trigger=true]")'
+    try {
+      await this.wait(readyExpr, (v) => v === true, 'session hydrated', 2500, 120)
+      return
+    } catch { /* fresh profile may still be waiting for workspace selection */ }
+    // In dsh 0.4.0+, a fresh web profile lands on the Hero workspace picker until a workspace is picked.
+    const opened = await this.ev(`(() => {
+      const card = document.querySelector(".dci-card[data-workspace-trigger=true]")
+      if (!card) return false
+      card.click()
+      return true
+    })()`)
+    if (!opened) return
+    let pt = null
+    try {
+      pt = await this.wait(`(() => {
+        const els = [...document.querySelectorAll("[role=menuitem], [role=menuitemradio], [role=option]")]
+          .filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && r.left > 280 })
+        const pick = els.find((el) => /^(默认工作区|default-workspace)$/i.test((el.innerText || "").trim()))
+          || els.find((el) => !/添加工作区|Add workspace/i.test(el.innerText || ""))
+        return pick ? window.__dci.pt(pick) : null
+      })()`, (v) => v !== null, 'workspace option loaded', 6000, 150)
+    } catch { /* no workspace option */ }
+    if (pt) await this.page.click(pt.x, pt.y)
+    try {
+      await this.wait(readyExpr, (v) => v === true, 'workspace session ready', 8000, 150)
+      await sleep(400)
+    } catch { /* fall through to assertions */ }
   }
   async waitReady(label = 'page ready') {
     await this.waitTrue('window.__dshCodinputShell?.apply === "done" && !!document.querySelector(".dci-surface")', label, TIMEOUTS.shell)
-    await this.settle(600); await this.dismissDialogs(); await this.helpers()
+    await this.settle(600); await this.dismissDialogs(); await this.helpers(); await this.ensureSessionSelected(); await this.dismissDialogs()
   }
   async waitDraftSettled(timeoutMs = 5000) {
     try { await this.wait('({ text: window.__dci.editorText(), host: window.__dci.hostDraft() })', (v) => v && v.text === v.host, 'draft settled', timeoutMs, 120); return true }
@@ -170,7 +214,8 @@ export class Probe {
   async closeOverlays() { await this.press('Escape', 'Escape', 27, 0); await sleep(250) }
   async openSidebarGuide() {
     const sel = '[data-sidebar-right-guide-entry=codinput]'
-    if (!(await this.has(sel))) { await this.page.click(500, 300); await this.press('B', 'KeyB', 66, 10); await sleep(800) }
+    if (!(await this.has(sel))) { await this.page.click(500, 300); await this.press('b', 'KeyB', 66, 3); await sleep(600) }
+    if (!(await this.has(sel))) { await this.press('B', 'KeyB', 66, 10); await sleep(600) }
     if (!(await this.has(sel))) { await this.ev('document.querySelector("[aria-label=新标签页]")?.click()'); await sleep(900) }
     await this.waitTrue(`!!document.querySelector("${sel}")`, 'sidebar guide', 9000)
     await this.ev(`document.querySelector("${sel}").click()`)
@@ -190,7 +235,7 @@ export class Probe {
     return this.assert(info.float === 'true', 'float form not mounted', info)
   }
   async drag(selector, toX, toY) {
-    const from = await this.ev(`window.__dci?.pt(document.querySelector(${JSON.stringify(selector)}), 60)`)
+    const from = await this.ev(`window.__dci?.pt(document.querySelector(${JSON.stringify(selector)}))`)
     if (!from) throw new Error(`drag source not found: ${selector}`)
     await this.mouse('mouseMoved', from.x, from.y)
     const startedAt = Date.now(), btn = { button: 'left', buttons: 1, clickCount: 1 }

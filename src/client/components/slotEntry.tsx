@@ -17,7 +17,8 @@ const RENDERABLE_TYPES: readonly symbol[] = [
 ];
 const BAR_OMIT_KEYS = new Set([
   'variant', 'occurrence', 'blocked', 'disabled', 'placeholder',
-  'workspacePickerOpen', 'onRequestWorkspace', 'accessory', 'hero', 'retry', 'registerFileIntake',
+  'workspacePickerOpen', 'onRequestWorkspace', 'accessory', 'hero',
+  'retry', 'resumeQueue', 'registerFileIntake', 'stopShortcut',
 ]);
 const snapshotHookCache = new WeakMap<object, SnapshotSelectorHook>();
 const entryInjectCache = new WeakMap<object, Map<string, InjectBound>>();

@@ -74,16 +74,22 @@ export interface ConversationFace {
     keyboard(id: string): ComposerKeyboard;
     inputTriggers(id: string): InputTriggerController | undefined;
   };
-  createDrafts(sessionId: string, files: readonly File[]): readonly ComposerAttachment[];
+  createDrafts(sessionId: string, files: readonly File[], uploadImages?: boolean): readonly ComposerAttachment[];
   releaseDraftAttachment(id: DraftAttachmentId): void;
   releaseDraftAttachments(attachments: readonly ComposerAttachment[]): void;
   resolveDraftAttachments(ids: readonly DraftAttachmentId[]): readonly ComposerAttachment[];
   retryFileUpload(sessionId: string, id: DraftAttachmentId): void;
+  resumeQueue?(): Promise<void>;
   readonly fileUploads: HostObservable<Record<string, unknown>>;
 }
 export interface SessionsFace {
   binding(id: string):
-    | { readonly session: { command(line: string): Promise<{ ok: boolean; value?: { matched?: boolean } }> } }
+    | {
+        readonly session: {
+          command(line: string): Promise<{ ok: boolean; value?: { matched?: boolean } }>;
+          getSnapshot?(): HostSessionSnapshot;
+        };
+      }
     | undefined;
   scope(id: string): unknown;
 }
@@ -133,12 +139,14 @@ export interface ComposerFileIntakeTarget {
   readonly accepts: () => boolean;
   readonly add: (files: readonly File[], directories?: ReadonlySet<File>) => void;
 }
+export type UseAccess = (capability: string) => boolean | undefined;
 export interface SessionMaybeStandard {
   useSession: <S>(sel: (s: HostSessionSnapshot | undefined) => S) => S | undefined;
   sessionId: string | undefined;
   useInput: <S>(sel: (s: InputState) => S) => S | undefined;
   inputActions: InputActions | undefined;
   useProjection: UseProjection;
+  useAccess?: UseAccess;
 }
 export interface SessionStandard {
   useSession: <S>(sel: (s: HostSessionSnapshot | undefined) => S) => S;
@@ -146,6 +154,7 @@ export interface SessionStandard {
   useInput: <S>(sel: (s: InputState) => S) => S;
   inputActions: InputActions;
   useProjection: UseProjection;
+  useAccess?: UseAccess;
 }
 export interface SidebarTabInfo {
   readonly sidebar: { readonly expanded: boolean; readonly fullscreen: boolean };

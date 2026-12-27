@@ -1,34 +1,57 @@
 /** 主输入接管条目：`conversation.composer.bar`（priority -1，normal/float/side 三态单实例 + 固定底部 StatsRow）。 */
-import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from 'react';
 import type { ContinueState, InputState, SessionMaybeStandard, SlotRegisterOptions, UseProjection } from '../host-types';
 import { usePref, type CodinputPrefs } from '../prefs';
 import { useSidebarInputCarried } from '../sideinput';
-import { setBarInjected, clearBarInjected, type BarInjectedFace } from '../barinject';
+import { setBarInjected, clearBarInjected, extractOfficialBarInject, type BarInjectedFace } from '../barinject';
 import { useContinueState, useSessionStatus, type SessionSelectorHook } from '../continuation';
 import { CodinputBall } from './ExpandBall';
 import { CodinputSurface } from './CodinputSurface';
 import { FloatingShell, FloatModeFeedback, beginFloatDrag } from './FloatingShell';
 import { StatsRowMemo } from './StatsRow';
 import { cancelChatFlip, playChatFlip } from '../float-flip';
-import { useStableKit } from './slotEntry';
+import { useSlotEntries, useStableKit } from './slotEntry';
 import { PLUGIN_ID } from '../util';
 
 interface BarOwner {
   variant: 'hero' | 'composer'; occurrence?: 'main' | 'embedded';
   blocked?: { readonly reason: string }; disabled?: boolean; placeholder?: string;
+  workspacePickerOpen?: boolean; onRequestWorkspace?: () => void; accessory?: ReactNode;
 }
 type BarProps = BarOwner & BarInjectedFace & SessionMaybeStandard;
 
+const BAR_SLOT = 'conversation.composer.bar';
 const selectMode = (p: CodinputPrefs): CodinputPrefs['mode'] => p.mode;
 const selectIdentity = (s: InputState): InputState => s;
-const OMIT_BAR_VIEW_KEYS = ['running', 'steeringAvailable', 'continueState'] as const;
+type OfficialBarInject = Pick<BarInjectedFace, 'retry' | 'resumeQueue' | 'registerFileIntake' | 'stopShortcut'>;
+const OMIT_BAR_VIEW_KEYS = ['running', 'steeringAvailable', 'continueState', 'effectiveInjected'] as const;
+
+function useEffectiveBarInjected(props: BarProps): OfficialBarInject {
+  const barEntries = useSlotEntries(BAR_SLOT);
+  const cacheRef = useRef<{ entries: readonly unknown[]; sessionId: string | undefined; value: OfficialBarInject | null }>({
+    entries: [], sessionId: undefined, value: null,
+  });
+  let official: OfficialBarInject | null;
+  if (cacheRef.current.value !== null && cacheRef.current.entries === barEntries && cacheRef.current.sessionId === props.sessionId) {
+    official = cacheRef.current.value;
+  } else {
+    official = extractOfficialBarInject(barEntries, props.sessionId);
+    cacheRef.current = { entries: barEntries, sessionId: props.sessionId, value: official };
+  }
+  return useMemo(() => ({
+    retry: props.retry ?? official?.retry,
+    resumeQueue: props.resumeQueue ?? official?.resumeQueue,
+    registerFileIntake: props.registerFileIntake ?? official?.registerFileIntake,
+    stopShortcut: props.stopShortcut ?? official?.stopShortcut,
+  }), [props.retry, props.resumeQueue, props.registerFileIntake, props.stopShortcut, official]);
+}
 
 function CodinputBarView(
-  props: BarProps & { running: boolean; steeringAvailable: boolean; continueState?: ContinueState },
+  props: BarProps & { running: boolean; steeringAvailable: boolean; continueState?: ContinueState; effectiveInjected: OfficialBarInject },
 ): JSX.Element {
   const {
     variant, blocked, disabled, placeholder, sessionId, useInput, inputActions, useProjection,
-    running, steeringAvailable, continueState,
+    running, steeringAvailable, continueState, effectiveInjected: effective,
   } = props;
   const state = useInput(selectIdentity);
   const occurrence: 'main' | 'embedded' = props.occurrence ?? 'main';
@@ -37,12 +60,13 @@ function CodinputBarView(
 
   useEffect(() => {
     const face: BarInjectedFace = {
-      retry: props.retry, registerFileIntake: props.registerFileIntake,
+      retry: effective.retry, resumeQueue: effective.resumeQueue,
+      registerFileIntake: effective.registerFileIntake, stopShortcut: effective.stopShortcut,
       occurrence, disabled: isDisabled, blocked: isBlocked, placeholder,
     };
     setBarInjected(sessionId, face);
     return () => clearBarInjected(sessionId, face);
-  }, [sessionId, props.retry, props.registerFileIntake, occurrence, isDisabled, isBlocked, placeholder]);
+  }, [sessionId, effective.retry, effective.resumeQueue, effective.registerFileIntake, effective.stopShortcut, occurrence, isDisabled, isBlocked, placeholder]);
 
   const inputStandard = useStableKit(props as unknown as Record<string, unknown>, OMIT_BAR_VIEW_KEYS);
   const sideCarried = useSidebarInputCarried(sessionId);
@@ -76,15 +100,18 @@ function CodinputBarView(
   const surface = sideCarried ? undefined : (
     <CodinputSurface
       sessionId={sessionId} state={state} actions={inputActions} useProjection={useProjection}
-      inputStandard={inputStandard} placeholder={placeholder} disabled={isDisabled} blocked={isBlocked}
-      running={running} steeringAvailable={steeringAvailable} float={floating} continueState={continueState}
-      occurrence={occurrence} registerFileIntake={props.registerFileIntake}
+      useAccess={props.useAccess} inputStandard={inputStandard} placeholder={placeholder} disabled={isDisabled}
+      blocked={isBlocked} running={running} steeringAvailable={steeringAvailable} float={floating}
+      continueState={continueState} resumeQueue={effective.resumeQueue} stopShortcut={effective.stopShortcut}
+      occurrence={occurrence} registerFileIntake={effective.registerFileIntake}
+      accessory={props.accessory} workspacePickerOpen={props.workspacePickerOpen}
+      onRequestWorkspace={props.onRequestWorkspace}
       onDragZonePointerDown={allowFloat ? onDragZonePointerDown : undefined}
     />
   );
 
   return (
-    <div className="dci-bar-root" ref={barRef} data-mode={activeMode}>
+    <div className="dci-bar-root" ref={barRef} data-mode={activeMode} data-variant={variant}>
       {surface === undefined ? <CodinputBall sessionId={sessionId} />
         : floating ? <FloatingShell occurrence={occurrence}>{surface}</FloatingShell>
         : surface}
@@ -94,23 +121,24 @@ function CodinputBarView(
   );
 }
 
-function CodinputBarLive(props: BarProps & { useSession: SessionSelectorHook; useProjection: UseProjection }): JSX.Element {
+function CodinputBarLive(props: BarProps & { useSession: SessionSelectorHook; useProjection: UseProjection; effectiveInjected: OfficialBarInject }): JSX.Element {
   const status = useSessionStatus(props.useSession);
-  const continueState = useContinueState({ retry: props.retry, useProjection: props.useProjection, useSession: props.useSession });
+  const continueState = useContinueState({ retry: props.effectiveInjected.retry, useProjection: props.useProjection, useSession: props.useSession });
   return <CodinputBarView {...props} {...status} continueState={continueState} />;
 }
 
-function CodinputBarSessionOnly(props: BarProps & { useSession: SessionSelectorHook }): JSX.Element {
+function CodinputBarSessionOnly(props: BarProps & { useSession: SessionSelectorHook; effectiveInjected: OfficialBarInject }): JSX.Element {
   return <CodinputBarView {...props} {...useSessionStatus(props.useSession)} />;
 }
 
 export function CodinputBar(props: BarProps): JSX.Element | null {
+  const effectiveInjected = useEffectiveBarInjected(props);
   const { useSession, useProjection } = props;
   if (typeof useSession === 'function' && typeof useProjection === 'function') {
-    return <CodinputBarLive {...props} useSession={useSession} useProjection={useProjection} />;
+    return <CodinputBarLive {...props} useSession={useSession} useProjection={useProjection} effectiveInjected={effectiveInjected} />;
   }
-  if (typeof useSession === 'function') return <CodinputBarSessionOnly {...props} useSession={useSession} />;
-  return <CodinputBarView {...props} running={false} steeringAvailable={true} />;
+  if (typeof useSession === 'function') return <CodinputBarSessionOnly {...props} useSession={useSession} effectiveInjected={effectiveInjected} />;
+  return <CodinputBarView {...props} running={false} steeringAvailable={true} effectiveInjected={effectiveInjected} />;
 }
 
 export const barRegistration = (): { options: SlotRegisterOptions } => ({

@@ -22,9 +22,10 @@ function readContextPressure(raw: unknown): ContextPressureSnapshot | undefined 
   if (!raw || typeof raw !== 'object') return undefined;
   const r = raw as Record<string, unknown>;
   const contextWindow = finiteNum(r['contextWindow']);
-  return contextWindow !== undefined && contextWindow > 0
-    ? { contextWindow, pressureTokens: finiteNum(r['pressureTokens']), projectedTokens: finiteNum(r['projectedTokens']) }
-    : undefined;
+  const pressureTokens = finiteNum(r['pressureTokens']);
+  const projectedTokens = finiteNum(r['projectedTokens']);
+  if (contextWindow === undefined || contextWindow <= 0 || (projectedTokens === undefined && pressureTokens === undefined)) return undefined;
+  return { contextWindow, pressureTokens, projectedTokens };
 }
 
 function useHasDockSeat(sessionId: string | undefined): boolean {
@@ -65,9 +66,10 @@ function StatsRowLive({ useProjection, sessionId, standard }: StatsRowProps & { 
 
 function shortTokens(n: number): string {
   if (!Number.isFinite(n) || n < 0) return '—';
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n % 1_000_000 === 0 ? 0 : 1)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(n % 1_000 === 0 ? 0 : 1)}K`;
-  return `${n}`;
+  const scaled = (c: number): string => (c >= 100 ? String(Math.round(c)) : String(Math.round(c * 10) / 10));
+  if (n >= 1_000_000) return `${scaled(n / 1_000_000)}M`;
+  if (n >= 1_000) return `${scaled(n / 1_000)}K`;
+  return `${Math.round(n)}`;
 }
 
 export function ContextGauge(p: {
@@ -78,10 +80,10 @@ export function ContextGauge(p: {
   const position = useAnchoredOverlay({ open: p.open, anchor: rootRef, panelRef, onClose: p.onClose, side: 'top', gap: 8, bottomGap: 8, margin: 12 });
   const breakdown = p.useProjection('contextBreakdown') as BreakdownSnapshot | undefined;
   const windowTokens = p.pressure?.contextWindow;
-  if (windowTokens === undefined || !Number.isFinite(windowTokens) || windowTokens <= 0) return null;
+  const usedRaw = p.pressure?.projectedTokens ?? p.pressure?.pressureTokens;
+  if (windowTokens === undefined || !Number.isFinite(windowTokens) || windowTokens <= 0 || usedRaw === undefined || !Number.isFinite(usedRaw)) return null;
 
-  const usedRaw = p.pressure?.projectedTokens ?? p.pressure?.pressureTokens ?? 0;
-  const usedTokens = Number.isFinite(usedRaw) && usedRaw >= 0 ? usedRaw : 0;
+  const usedTokens = usedRaw >= 0 ? usedRaw : 0;
   const pct = Math.min(100, Math.max(0, Math.round((usedTokens / windowTokens) * 100)));
   const posNum = (v: number | undefined): number => (v !== undefined && Number.isFinite(v) && v > 0 ? v : 0);
   const rows = [
@@ -91,37 +93,47 @@ export function ContextGauge(p: {
   ] as const;
   const segments = rows.filter(([, , tokens]) => tokens > 0);
   const totalSeg = segments.reduce((sum, [, , tokens]) => sum + tokens, 0);
-  const segScale = totalSeg > windowTokens ? windowTokens / totalSeg : 1;
+  const barParts = breakdown !== undefined && totalSeg > 0
+    ? segments.map(([cls, , tokens]) => ({ cls, width: (pct * tokens) / totalSeg })).filter((part) => part.width > 0)
+    : [];
+  const reading = `${pct}%`;
+  const ariaText = t('tool.context', { percent: reading });
+  const [headBefore = '', headAfter = ''] = t('tool.context', { percent: '\0' }).split('\0');
 
   return (
     <span className="dci-gauge-root" ref={rootRef}>
-      <Tooltip label={t('tool.context', { percent: pct })} side="top" delayMs={500} portal>
-        <button type="button" className="dci-gauge-trigger" aria-label={t('tool.context', { percent: pct })} aria-haspopup="dialog" aria-expanded={p.open} onClick={p.onToggle}>
+      <Tooltip label={ariaText} side="top" delayMs={200} disabled={p.open} portal>
+        <button type="button" className="dci-gauge-trigger" aria-label={ariaText} aria-haspopup="dialog" aria-expanded={p.open} onClick={p.onToggle}>
           <svg viewBox="0 0 14 14" width="14" height="14" aria-hidden="true">
             <circle className="dci-gauge-track" cx="7" cy="7" r="5.5" />
             <circle className="dci-gauge-fill" cx="7" cy="7" r="5.5" strokeDasharray={`${(pct / 100) * GAUGE_CIRC} ${GAUGE_CIRC}`} transform="rotate(-90 7 7)" />
           </svg>
-          <span>{pct}%</span>
+          <span>{reading}</span>
         </button>
       </Tooltip>
       {p.open && createPortal(
         <div className="dci-gauge-panel" role="dialog" aria-label={t('tool.contextTitle')} ref={panelRef} style={position ?? { visibility: 'hidden', left: 0, top: 0 }}>
           <div className="dci-gauge-header">
-            <span className="dci-gauge-headline">{t('tool.contextTitle')}</span>
-            <span className="dci-gauge-percent">{pct}%</span>
+            <span className="dci-gauge-headline">{headBefore.trim()}</span>
+            <span className="dci-gauge-percent">{reading}</span>
+            <span className="dci-gauge-headline">{headAfter.trim()}</span>
             <span className="dci-gauge-figures">~{shortTokens(usedTokens)} / {shortTokens(windowTokens)}</span>
           </div>
           <div className="dci-gauge-bar">
-            {segments.map(([cls, , tokens]) => <div key={cls} className={`dci-gauge-segment ${cls}`} style={{ width: `${((tokens * segScale) / windowTokens) * 100}%` }} />)}
+            {barParts.length > 0
+              ? barParts.map(({ cls, width }) => <div key={cls} className={`dci-gauge-segment ${cls}`} style={{ width: `${width}%` }} />)
+              : pct > 0 ? <div className="dci-gauge-segment" style={{ width: `${pct}%` }} /> : null}
           </div>
-          <dl className="dci-gauge-rows">
-            {rows.map(([cls, key, tokens]) => (
-              <div key={cls} className="dci-gauge-row">
-                <dt><span className={`dci-gauge-swatch ${cls}`} aria-hidden="true" />{t(key)}</dt>
-                <dd>~{shortTokens(tokens)}</dd>
-              </div>
-            ))}
-          </dl>
+          {breakdown !== undefined && (
+            <dl className="dci-gauge-rows">
+              {rows.map(([cls, key, tokens]) => (
+                <div key={cls} className="dci-gauge-row">
+                  <dt><span className={`dci-gauge-swatch ${cls}`} aria-hidden="true" />{t(key)}</dt>
+                  <dd>~{shortTokens(tokens)}</dd>
+                </div>
+              ))}
+            </dl>
+          )}
         </div>,
         document.body,
       )}

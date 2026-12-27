@@ -7,24 +7,25 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { EditorView } from '@codemirror/view';
 import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives';
 import type {
-  ComposerFileIntakeTarget, ComposerKeyboard, ContinueState,
-  InputActions, InputState, InputTriggerController, UseProjection,
+  ComposerFileIntakeTarget, ComposerKeyboard, ContinueState, HostObservable,
+  InputActions, InputState, InputTriggerController, UseAccess, UseProjection,
 } from '../host-types';
 import { stash, useService } from '../services';
 import { BODY_HEIGHT_MIN, loadPrefs, savePrefs, usePref, type CodinputPrefs } from '../prefs';
 import { addFilesToDraft, bindSessionFilePicker, dragHasFiles } from '../attachments';
 import { clearSessionDiag, diagError, diagSession, diagWindow } from '../diag';
 import { IconEdit, IconEye, IconLive } from '../icons';
-import { t, useT } from '../i18n';
+import { t, tBar, useT } from '../i18n';
 import { renderMarkdown } from '../markdown';
 import { resolveSubmitMode, useBusyEnterBehavior } from '../submission';
 import { EditorPane, type DraftMeta, type EditorControl } from './EditorPane';
 import { type FloatDragContext } from './FloatingShell';
 import { InputSlotSeat } from './InputSlotSeat';
-import { AttachmentsSeat, useOfficialAttachmentsActive } from './AttachmentsSeat';
+import { AttachmentsSeat, useOfficialAttachmentsActive, type UploadLike } from './AttachmentsSeat';
 import { MarkdownView } from './MarkdownView';
 import { Toolbar } from './Toolbar';
 import { useAdaptiveOverlayHost } from './overlay-host';
+import { useSnapshot } from './useSnapshot';
 
 const OVERLAY_SLOT = 'conversation.input.overlay';
 const selectBodyHeight = (p: CodinputPrefs): number | null => p.composerBodyHeight;
@@ -39,6 +40,7 @@ export interface CodinputSurfaceProps {
   state: InputState | undefined;
   actions: InputActions | undefined;
   useProjection: UseProjection | undefined;
+  useAccess?: UseAccess | undefined;
   inputStandard?: Record<string, unknown> | undefined;
   placeholder?: string;
   disabled?: boolean;
@@ -46,6 +48,11 @@ export interface CodinputSurfaceProps {
   running?: boolean;
   steeringAvailable?: boolean;
   continueState?: ContinueState;
+  resumeQueue?: (() => Promise<void>) | undefined;
+  stopShortcut?: HostObservable<readonly string[]> | undefined;
+  accessory?: React.ReactNode;
+  workspacePickerOpen?: boolean;
+  onRequestWorkspace?: (() => void) | undefined;
   occurrence?: 'main' | 'embedded';
   registerFileIntake?: (target: ComposerFileIntakeTarget) => () => void;
   side?: boolean;
@@ -53,10 +60,39 @@ export interface CodinputSurfaceProps {
   onDragZonePointerDown?: (event: React.PointerEvent<HTMLDivElement>, context?: FloatDragContext) => void;
 }
 
+interface AccessFlags {
+  readonly promptDenied: boolean;
+  readonly cancelDenied: boolean;
+  readonly resumeQueueDenied: boolean;
+  readonly uploadDenied: boolean;
+}
+const DEFAULT_ACCESS: AccessFlags = {
+  promptDenied: false, cancelDenied: false, resumeQueueDenied: false, uploadDenied: false,
+};
+
 export function CodinputSurface(props: CodinputSurfaceProps): JSX.Element {
+  return typeof props.useAccess === 'function'
+    ? <CodinputSurfaceWithAccess {...props} useAccess={props.useAccess} />
+    : <CodinputSurfaceCore {...props} access={DEFAULT_ACCESS} />;
+}
+
+function CodinputSurfaceWithAccess(props: CodinputSurfaceProps & { useAccess: UseAccess }): JSX.Element {
+  const promptDenied = props.useAccess('session/prompt') === false;
+  const cancelDenied = props.useAccess('session/cancel') === false;
+  const resumeQueueDenied = props.useAccess('session/resumeQueue') === false;
+  const uploadDenied = props.useAccess('fileUploads/upload') === false;
+  const access = useMemo<AccessFlags>(
+    () => ({ promptDenied, cancelDenied, resumeQueueDenied, uploadDenied }),
+    [promptDenied, cancelDenied, resumeQueueDenied, uploadDenied],
+  );
+  return <CodinputSurfaceCore {...props} access={access} />;
+}
+
+function CodinputSurfaceCore(props: CodinputSurfaceProps & { access: AccessFlags }): JSX.Element {
   const {
-    sessionId, state, actions, useProjection, inputStandard, placeholder, disabled, blocked,
-    running, steeringAvailable, side, float, onDragZonePointerDown, continueState, occurrence, registerFileIntake,
+    sessionId, state, actions, useProjection, access, inputStandard, placeholder, disabled, blocked,
+    running, steeringAvailable, side, float, onDragZonePointerDown, continueState, resumeQueue,
+    stopShortcut, accessory, workspacePickerOpen, onRequestWorkspace, occurrence, registerFileIntake,
   } = props;
   useT();
   const officialAttachments = useOfficialAttachmentsActive(sessionId);
@@ -225,10 +261,33 @@ export function CodinputSurface(props: CodinputSurfaceProps): JSX.Element {
   const phase = state?.phase;
   const sending = phase === 'sending';
   const machineBusy = phase === 'adjudicating' || phase === 'submitting' || sending;
+  const stopKeys = useSnapshot(stopShortcut);
+  const uploads = useSnapshot(conversation?.fileUploads) as Record<string, UploadLike> | undefined;
+  const attachments = useMemo(() => {
+    const ids = state?.attachmentIds;
+    if (!ids?.length || typeof conversation?.resolveDraftAttachments !== 'function') return [];
+    try { return conversation.resolveDraftAttachments(ids); } catch { return []; }
+  }, [state?.attachmentIds, conversation]);
+  const uploadsPending = useMemo(() => {
+    if (attachments.length === 0) return false;
+    const map = uploads ?? {};
+    return attachments.some((a) =>
+      a.kind === 'file' ? map[a.id]?.status !== 'ready' : map[a.id] !== undefined && map[a.id]?.status !== 'ready',
+    );
+  }, [attachments, uploads]);
+
+  const { promptDenied, cancelDenied, resumeQueueDenied, uploadDenied } = access;
+
+  const [resumingQueue, setResumingQueue] = useState(false);
+  const resumeGenRef = useRef(0);
+  useEffect(() => {
+    resumeGenRef.current += 1;
+    setResumingQueue(false);
+  }, [sessionId]);
 
   const sendGestureRef = useRef<(source?: 'enter' | 'click') => void>(() => {});
   sendGestureRef.current = (source = 'enter') => {
-    if (inert || machineBusy || !actions) return;
+    if (inert || machineBusy || uploadsPending || promptDenied || !actions) return;
     editorCtlRef.current?.flush();
     if (getLiveDraft().trim() === '' && (!state || state.attachmentIds.length === 0)) { keyboard?.steerQueue(); return; }
     if (typeof keyboard?.submit === 'function') keyboard.submit(primarySubmitMode, source);
@@ -238,27 +297,40 @@ export function CodinputSurface(props: CodinputSurfaceProps): JSX.Element {
   const onClickSend = useCallback(() => sendGestureRef.current('click'), []);
 
   const empty = draftKind === 'empty' && (state?.attachmentIds.length ?? 0) === 0;
-  const primaryStops = running === true && !sending && (empty || blocked === true);
+  const primaryStops = running === true && canSteer && !sending && (empty || blocked === true);
   const cs = continueState;
   const primaryRetries =
     cs !== undefined && running !== true && !cs.subagentActive && empty &&
     cs.retryableFailure !== undefined && !cs.pendingHumanInput && cs.historyOpen &&
     !cs.submissionPending && !cs.removed && !inert && actions !== undefined &&
     (state?.queue.length ?? 0) === 0 && phase === 'plain' && cs.retry !== undefined;
+  const primaryResumesQueue =
+    running !== true && canSteer && empty && !inert && !machineBusy && phase === 'plain' &&
+    (state?.queue.length ?? 0) > 0 && resumeQueue !== undefined && !resumeQueueDenied;
+  const primaryContinues = primaryRetries || primaryResumesQueue;
   const onRetry = useCallback(() => {
     if (cs?.retry !== undefined && cs.retryableFailure !== undefined) cs.retry(cs.retryableFailure);
   }, [cs]);
-  const sendDisabled = primaryStops ? false : (!primaryRetries && empty) || inert || machineBusy || actions === undefined;
+  const notify = useMemo(() => notifyFor(sessionId), [sessionId]);
+  const onResumeQueue = useCallback(() => {
+    if (!resumeQueue || resumingQueue) return;
+    const gen = ++resumeGenRef.current;
+    setResumingQueue(true);
+    void resumeQueue()
+      .catch(() => { if (resumeGenRef.current === gen) notify?.('error', tBar('tool.resumeQueueFailed')); })
+      .finally(() => { if (resumeGenRef.current === gen) setResumingQueue(false); });
+  }, [resumeQueue, resumingQueue, notify]);
+  const sendDenied = promptDenied && !primaryResumesQueue;
+  const sendDisabled = primaryStops ? cancelDenied : (!primaryContinues && empty) || inert || machineBusy || uploadsPending || (primaryResumesQueue && resumingQueue) || actions === undefined;
 
   // ---- Card-level file intake ----
-  const notify = useMemo(() => notifyFor(sessionId), [sessionId]);
   const [dropActive, setDropActive] = useState(false);
   const intakeRef = useRef<{ accepts: () => boolean; add: (files: readonly File[], dirs?: ReadonlySet<File>) => void }>({
     accepts: () => false, add: () => {},
   });
   intakeRef.current = {
-    accepts: () => !inert && !machineBusy && actions !== undefined && sessionId !== undefined,
-    add: (files) => addFilesToDraft(sessionId, actions, files, notify),
+    accepts: () => !inert && !machineBusy && !uploadDenied && actions !== undefined && sessionId !== undefined,
+    add: (files) => { if (intakeRef.current.accepts()) addFilesToDraft(sessionId, actions, files, notify); },
   };
   useEffect(() => {
     if (!registerFileIntake || !cardRef.current || sessionId === undefined) return undefined;
@@ -270,12 +342,12 @@ export function CodinputSurface(props: CodinputSurfaceProps): JSX.Element {
   }, [registerFileIntake, occurrence, sessionId]);
 
   const intakeFiles = (e: React.SyntheticEvent, files: FileList | null | undefined) => {
-    if (!files?.length) return;
+    if (uploadDenied || !files?.length) return;
     e.preventDefault(); e.stopPropagation();
     addFilesToDraft(sessionId, actions, files, notify);
   };
   const onPasteCapture = (e: React.ClipboardEvent<HTMLDivElement>) => {
-    if (inert || machineBusy) return;
+    if (inert || machineBusy || uploadDenied) return;
     if (officialAttachments) {
       const inEditor = (e.nativeEvent.composedPath?.() ?? []).some((n) => n instanceof Element && n.classList.contains('cm-content'));
       if (!inEditor && (e.target instanceof Element ? e.target.closest('.cm-content, .dci-cm-host') : null) == null) return;
@@ -283,7 +355,7 @@ export function CodinputSurface(props: CodinputSurfaceProps): JSX.Element {
     intakeFiles(e, e.clipboardData?.files);
   };
   const onDragOverCapture = (e: React.DragEvent<HTMLDivElement>) => {
-    if (officialAttachments || inert || machineBusy) { if (dropActive) setDropActive(false); return; }
+    if (officialAttachments || inert || machineBusy || uploadDenied) { if (dropActive) setDropActive(false); return; }
     if (!dragHasFiles(e.dataTransfer)) return;
     e.preventDefault(); e.dataTransfer.dropEffect = 'copy';
     if (!dropActive) setDropActive(true);
@@ -293,7 +365,7 @@ export function CodinputSurface(props: CodinputSurfaceProps): JSX.Element {
   };
   const onDropCapture = (e: React.DragEvent<HTMLDivElement>) => {
     setDropActive(false);
-    if (!officialAttachments && !inert && !machineBusy) intakeFiles(e, e.dataTransfer?.files);
+    if (!officialAttachments && !inert && !machineBusy && !uploadDenied) intakeFiles(e, e.dataTransfer?.files);
   };
 
   // ---- Split editor/preview proportional scroll sync with echo guard ----
@@ -354,12 +426,27 @@ export function CodinputSurface(props: CodinputSurfaceProps): JSX.Element {
 
   const dragLabel = isFloat ? t('float.dragToMove') : t('float.dragToFloat');
   const resetBodyHeight = () => { if (!side && !isFloat && bodyHeight !== null) { setBodyHeight(null); savePrefs({ composerBodyHeight: null }); } };
+  const workspaceTrigger = inert && onRequestWorkspace !== undefined;
+  const onWorkspaceKeyDown = useCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!workspaceTrigger || (e.key !== 'Enter' && e.key !== ' ')) return;
+    e.preventDefault();
+    onRequestWorkspace?.();
+  }, [workspaceTrigger, onRequestWorkspace]);
 
   return (
     <div className="dci-surface" data-side={side || undefined} data-float={isFloat || undefined}>
       <div
         className="dci-card" data-composer-card="codinput" data-occurrence={occurrence} data-session-id={sessionId}
-        data-drop={dropActive || undefined} ref={cardRef}
+        data-drop={dropActive || undefined} data-workspace-trigger={workspaceTrigger ? 'true' : undefined}
+        role={workspaceTrigger ? 'button' : undefined}
+        aria-label={workspaceTrigger ? t('hero.chooseWorkspace') : undefined}
+        aria-haspopup={workspaceTrigger ? 'menu' : undefined}
+        aria-expanded={workspaceTrigger ? workspacePickerOpen === true : undefined}
+        tabIndex={workspaceTrigger ? 0 : -1}
+        onClick={workspaceTrigger ? onRequestWorkspace : undefined}
+        onPointerDown={workspaceTrigger ? (e) => { e.stopPropagation(); } : undefined}
+        onKeyDown={workspaceTrigger ? onWorkspaceKeyDown : undefined}
+        ref={cardRef}
         onPasteCapture={onPasteCapture} onDragOverCapture={onDragOverCapture} onDragLeave={onDragLeave} onDropCapture={onDropCapture}
       >
         <div
@@ -372,7 +459,7 @@ export function CodinputSurface(props: CodinputSurfaceProps): JSX.Element {
         <div className="dci-accessory">
           <Tooltip label={t('head.edit')} side="top" delayMs={500} portal>
             <button
-              type="button" className="dci-iconbtn" data-on={editOn && !liveOn}
+              type="button" className="dci-iconbtn" data-on={editOn && !liveOn} disabled={inert}
               onClick={() => { if (liveOn) setLiveOn(false); else if (previewOn) setEditOn((v) => !v); }}
               aria-label={t('head.edit')}
             >
@@ -381,7 +468,7 @@ export function CodinputSurface(props: CodinputSurfaceProps): JSX.Element {
           </Tooltip>
           <Tooltip label={t('head.live')} side="top" delayMs={500} portal>
             <button
-              type="button" className="dci-iconbtn" data-on={liveOn}
+              type="button" className="dci-iconbtn" data-on={liveOn} disabled={inert}
               onClick={() => {
                 if (liveOn) { setLiveOn(false); }
                 else { setEditOn(true); setPreviewOn(false); setLiveOn(true); }
@@ -393,7 +480,7 @@ export function CodinputSurface(props: CodinputSurfaceProps): JSX.Element {
           </Tooltip>
           <Tooltip label={t('head.preview')} side="top" delayMs={500} portal>
             <button
-              type="button" className="dci-iconbtn" data-on={previewOn}
+              type="button" className="dci-iconbtn" data-on={previewOn} disabled={inert}
               onClick={() => {
                 if (liveOn) {
                   const latest = getLiveDraft();
@@ -410,12 +497,13 @@ export function CodinputSurface(props: CodinputSurfaceProps): JSX.Element {
               <IconEye size={14} />
             </button>
           </Tooltip>
-          {!side && allowFloat ? (
+          {!side && allowFloat && !inert ? (
             <Tooltip label={dragLabel} side="top" delayMs={500} portal>
               <div className="dci-float-dragzone" aria-label={dragLabel} onPointerDown={onDragZoneDown} />
             </Tooltip>
           ) : null}
         </div>
+        {accessory !== undefined && <div className="dci-host-accessory">{accessory}</div>}
         <AttachmentsSeat
           sessionId={sessionId} state={state} actions={actions} standard={inputStandard}
           useProjection={useProjection} disabled={inert} machineBusy={machineBusy} onNotify={notify}
@@ -447,9 +535,11 @@ export function CodinputSurface(props: CodinputSurfaceProps): JSX.Element {
         <Toolbar
           sessionId={sessionId} state={state} actions={actions} triggers={triggers} keyboard={keyboard}
           caretRef={caretRef} useProjection={useProjection} disabled={disabled === true} blocked={blocked === true}
-          running={running === true} primaryStops={primaryStops} primaryRetries={primaryRetries} onRetry={onRetry}
+          running={running === true} primaryStops={primaryStops} primaryRetries={primaryRetries}
+          primaryResumesQueue={primaryResumesQueue} cancelDenied={cancelDenied} sendDenied={sendDenied}
+          stopKeys={stopKeys} onRetry={onRetry} onResumeQueue={onResumeQueue}
           onStop={onStop} subagentActive={continueState?.subagentActive} onNotify={notify} onSend={onClickSend}
-          primarySubmitMode={primarySubmitMode} steeringAvailable={canSteer} sendDisabled={sendDisabled}
+          primarySubmitMode={primarySubmitMode} steeringAvailable={canSteer} uploadsPending={uploadsPending} sendDisabled={sendDisabled}
           inputStandard={inputStandard} draftKind={draftKind} getDraft={getLiveDraft}
           onBeforeHostAction={onOverlayPointerDown}
         />

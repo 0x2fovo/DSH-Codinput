@@ -15,7 +15,9 @@ export function addFilesToDraft(
   if (!conv) { onNotify?.('error', t('attach.channelUnavailable')); return false; }
   let drafts: readonly ComposerAttachment[] = [];
   try {
-    drafts = conv.createDrafts(sessionId, list);
+    const snap = stash.sessions?.binding(sessionId)?.session?.getSnapshot?.();
+    const uploadImages = (snap?.subagent ?? null) === null;
+    drafts = conv.createDrafts(sessionId, list, uploadImages);
     if (drafts.length === 0) return false;
     const added = actions.addAttachments(drafts.map((d) => d.id));
     if (!added) conv.releaseDraftAttachments(drafts);
