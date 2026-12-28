@@ -181,11 +181,12 @@ describe('Group D & E (pure): Fonts, 3D Float, Dock, FLIP & Overlay Geometry (BU
         (name) => {
           const formatted = f.formatFontFamilyName(name);
           const plain = f.unquoteFontName(name).replace(/\s+/g, ' ').trim();
+          const low = plain.toLowerCase();
           if (!plain) {
             eq(formatted, '');
-          } else if (f.CSS_GENERIC_FAMILIES.has(plain.toLowerCase())) {
-            eq(formatted, plain.toLowerCase());
-          } else if (/^[a-zA-Z_-][a-zA-Z0-9_-]*$/.test(plain)) {
+          } else if (f.CSS_GENERIC_FAMILIES.has(low)) {
+            eq(formatted, low);
+          } else if (/^(?:[a-zA-Z_]|-[a-zA-Z_-])[a-zA-Z0-9_-]*$/.test(plain) && !f.CSS_RESERVED_KEYWORDS.has(low)) {
             eq(formatted, plain);
           } else {
             ok(formatted.startsWith("'") && formatted.endsWith("'"));
@@ -285,6 +286,10 @@ describe('Group D & E (pure): Fonts, 3D Float, Dock, FLIP & Overlay Geometry (BU
         fc.stringMatching(/^[a-zA-Z0-9]{2,8}$/),
         fc.stringMatching(/^[a-zA-Z0-9]{2,8}$/),
       ).map(([a, b]) => `${a}_${b}`),
+      fc.tuple(
+        fc.stringMatching(/^[a-zA-Z0-9]{2,8}$/),
+        fc.stringMatching(/^[a-zA-Z0-9]{2,8}$/),
+      ).map(([a, b]) => `${a}-${b}`),
     );
 
     // Property 1: disposal barrier interleavings + numeric-leading FontFace quoting + IDB db.close()
@@ -338,7 +343,8 @@ describe('Group D & E (pure): Fonts, 3D Float, Dock, FLIP & Overlay Geometry (BU
             } else {
               const meta = await f.importCustomFontFile(file);
               eq(fontMocks.createdFaces.length, 1);
-              eq(fontMocks.createdFaces[0].family, f.formatFontFamilyName(meta.name));
+              // #23: FontFace 构造器必须接收未加引号的字体族名，避免与 CSS font-family 失配
+              eq(fontMocks.createdFaces[0].family, meta.name);
               eq(fontMocks.docFonts.size, 1);
               eq(f.getCustomFonts().length, 1);
               eq(f.isCustomFontLoaded(meta.name), true);

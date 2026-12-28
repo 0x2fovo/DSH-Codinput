@@ -3,7 +3,7 @@ import { useCallback, useSyncExternalStore } from 'react';
 import { createEmitter } from './emitter';
 import {
   DEFAULT_FONT_FAMILY, FONT_FAMILY_MAX, FONT_SIZE_DEFAULT,
-  FONT_SIZE_MAX, FONT_SIZE_MIN, composeFontStack, extractFontSlots, sanitizeFontInput,
+  FONT_SIZE_MAX, FONT_SIZE_MIN, cleanFontSlot, composeFontStack, extractFontSlots, sanitizeFontInput,
 } from './fonts';
 import { hotkeysConflict, isValidHotkey, normalizeHotkey } from './hotkey';
 import { clamp } from './util';
@@ -85,16 +85,18 @@ export function normalizePrefs(input: unknown): CodinputPrefs {
   const hasPrimary = typeof raw['primaryFont'] === 'string';
   const hasFallback = typeof raw['fallbackFont'] === 'string';
   prefs.primaryFont = hasPrimary
-    ? sanitizeFontInput(raw['primaryFont'] as string).slice(0, FONT_FAMILY_MAX)
+    ? cleanFontSlot(raw['primaryFont'] as string)
     : cleanedFont.length > 0 ? legacySlots[0] : DEFAULT_PREFS.primaryFont;
   prefs.fallbackFont = hasFallback
-    ? sanitizeFontInput(raw['fallbackFont'] as string).slice(0, FONT_FAMILY_MAX)
+    ? cleanFontSlot(raw['fallbackFont'] as string)
     : hasPrimary ? '' : legacySlots[1];
-  if (hasPrimary || hasFallback) {
-    prefs.fontFamily = composeFontStack(prefs.primaryFont, prefs.fallbackFont);
-  } else if (cleanedFont.length > 0 && cleanedFont.length <= FONT_FAMILY_MAX) {
-    prefs.fontFamily = cleanedFont;
+  if (prefs.fallbackFont && prefs.fallbackFont.toLowerCase() === prefs.primaryFont.toLowerCase()) {
+    prefs.fallbackFont = '';
   }
+  // 双槽作为唯一真源：始终由 primaryFont + fallbackFont 合成，避免首次写入与刷新后语义漂移。
+  prefs.fontFamily = (hasPrimary || hasFallback || cleanedFont.length > 0)
+    ? composeFontStack(prefs.primaryFont, prefs.fallbackFont)
+    : DEFAULT_PREFS.fontFamily;
   if (typeof raw['fontSize'] === 'number' && Number.isFinite(raw['fontSize'])) {
     prefs.fontSize = clamp(Math.round(raw['fontSize']), FONT_SIZE_MIN, FONT_SIZE_MAX);
   }
@@ -191,7 +193,12 @@ export const savePrefs = (patch: Partial<CodinputPrefs>): CodinputPrefs => {
   if (('defaultEdit' in nextPatch || 'defaultPreview' in nextPatch) && !('defaultLive' in nextPatch)) {
     nextPatch['defaultLive'] = false;
   }
-  return commitPrefs({ ...loadPrefs(), ...nextPatch }, { dropLegacy: true, notify: true });
+  const merged: Record<string, unknown> = { ...loadPrefs(), ...nextPatch };
+  if ('fontFamily' in nextPatch && !('primaryFont' in nextPatch) && !('fallbackFont' in nextPatch)) {
+    delete merged['primaryFont'];
+    delete merged['fallbackFont'];
+  }
+  return commitPrefs(merged, { dropLegacy: true, notify: true });
 };
 export const resetPrefsCache = (): void => { cachedPrefs = null; cachedRaw = undefined; };
 export const syncPrefsFromStorage = (): CodinputPrefs => { resetPrefsCache(); return loadPrefs(); };

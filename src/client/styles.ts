@@ -254,8 +254,8 @@ button.dci-attach-body { color: inherit; font: inherit; text-align: left; backgr
 .dci-font-sampleTag { font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-tertiary, currentColor); }
 .dci-font-sampleTag[data-active="true"] { color: var(--dsw-alias-state-business-primary, #4c8dff); }
 .dci-font-sample { line-height: 1.55; color: var(--dsw-alias-label-primary, inherit); overflow-wrap: anywhere; }
-.dci-font-meta { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-tertiary, currentColor); }
-.dci-font-status { flex: none; font-weight: 500; color: var(--dsw-alias-state-success-primary, #2f9e6e); }
+.dci-font-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-tertiary, currentColor); }
+.dci-font-status { flex: 0 1 auto; min-width: 0; max-width: 100%; overflow-wrap: anywhere; font-weight: 500; color: var(--dsw-alias-state-success-primary, #2f9e6e); }
 .dci-font-status[data-status="warn"] { color: var(--dsw-alias-state-warn-primary, #d9a400); }
 .dci-font-stack { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, monospace; opacity: 0.8; }
 .dci-set-stepper { display: inline-flex; align-items: center; height: 36px; border-radius: var(--dsw-radius-md, 12px); overflow: hidden; background: var(--dsw-alias-bg-module-platform, color-mix(in srgb, currentColor 6%, transparent)); }

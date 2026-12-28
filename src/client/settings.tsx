@@ -137,6 +137,7 @@ function FontPicker(p: {
   defaultValue: string;
   onChange(fontName: string): void;
   onStack?(fontStack: string): void;
+  onRemoveFont?(fontName: string): void;
 }): JSX.Element {
   const customFonts = useCustomFonts();
   const [query, setQuery] = useState('');
@@ -156,29 +157,30 @@ function FontPicker(p: {
 
   const primary = p.value;
   const primaryLow = primary.toLowerCase();
+  const sysLabel = p.emptyLabel || t('set.fontSystemDefault');
   const available = primary === '' || isFontAvailable(primary);
   const trimmed = query.trim();
   const qLow = trimmed.toLowerCase();
 
   const { custom, presets, sys, exactMatch, firstMatched } = useMemo(() => {
     const fc = customFonts.filter((c) => !qLow || c.name.toLowerCase().includes(qLow));
-    const sp = FONT_PRESETS.filter((p) => !qLow || (p.family ? p.label : t('set.fontSystemDefault')).toLowerCase().includes(qLow) || p.family.toLowerCase().includes(qLow))
+    const sp = FONT_PRESETS.filter((preset) => !qLow || (preset.family ? preset.label : sysLabel).toLowerCase().includes(qLow) || preset.family.toLowerCase().includes(qLow))
       .map((preset, idx) => ({ preset, idx, installed: preset.family !== '' && isFontAvailable(preset.family) }))
       .sort((a, b) => a.preset.id === 'jetbrains-mono' ? -1 : b.preset.id === 'jetbrains-mono' ? 1 : a.installed !== b.installed ? (a.installed ? -1 : 1) : a.idx - b.idx);
     let fs: string[] | null = null;
     if (systemFonts) {
-      const seen = new Set([...FONT_PRESETS.map((p) => p.family.toLowerCase()).filter(Boolean), ...customFonts.map((c) => c.name.toLowerCase())]);
+      const seen = new Set([...FONT_PRESETS.map((preset) => preset.family.toLowerCase()).filter(Boolean), ...customFonts.map((c) => c.name.toLowerCase())]);
       fs = systemFonts.filter((n) => { const low = n.toLowerCase(); return !seen.has(low) && (!qLow || low.includes(qLow)); });
     }
     const exact = !trimmed
       || customFonts.some((c) => c.name.toLowerCase() === qLow)
-      || FONT_PRESETS.some((p) => p.family.toLowerCase() === qLow || p.label.toLowerCase() === qLow)
+      || FONT_PRESETS.some((preset) => preset.family ? (preset.family.toLowerCase() === qLow || preset.label.toLowerCase() === qLow) : sysLabel.toLowerCase() === qLow)
       || Boolean(systemFonts?.some((s) => s.toLowerCase() === qLow));
     return { custom: fc, presets: sp, sys: fs, exactMatch: exact, firstMatched: fc[0]?.name ?? sp[0]?.preset.family ?? fs?.[0] ?? null };
-  }, [customFonts, systemFonts, trimmed, qLow]);
+  }, [customFonts, systemFonts, trimmed, qLow, sysLabel]);
 
-  const applyFont = (raw: string): void => {
-    if (p.onStack && splitFontStack(raw).length > 1) {
+  const applyFont = (raw: string, allowStack = false): void => {
+    if (allowStack && p.onStack && splitFontStack(raw).length > 1) {
       p.onStack(raw);
     } else {
       p.onChange(raw === '' ? '' : unquoteFontName(formatFontFamilyName(raw)));
@@ -207,14 +209,15 @@ function FontPicker(p: {
   };
   const handleRemove = async (name: string): Promise<void> => {
     await removeCustomFont(name);
-    if (primaryLow === name.toLowerCase()) p.onChange(p.defaultValue);
+    if (p.onRemoveFont) p.onRemoveFont(name);
+    else if (primaryLow === name.toLowerCase()) p.onChange(p.defaultValue);
   };
 
   return (
     <div className="dci-font-controls">
       <button ref={btnRef} type="button" className="dci-set-selector dci-font-trigger" aria-haspopup="dialog" aria-expanded={open} aria-label={p.label} onClick={toggle}>
         <span className="dci-font-dot" data-status={available ? 'ok' : 'warn'} aria-hidden="true" />
-        <span className="dci-font-triggerLabel" style={{ fontFamily: primary === '' ? DEFAULT_FONT_FALLBACK : buildFontStack(primary) }}>{primary || p.emptyLabel || t('set.fontSystemDefault')}</span>
+        <span className="dci-font-triggerLabel" style={{ fontFamily: primary === '' ? DEFAULT_FONT_FALLBACK : buildFontStack(primary) }}>{primary || sysLabel}</span>
         <IconChevronDownOutlineRegular size={14} />
       </button>
       {primary !== p.defaultValue && (
@@ -228,12 +231,12 @@ function FontPicker(p: {
               placeholder={t('set.fontSearchPlaceholder')} aria-label={t('set.fontSearchPlaceholder')}
               autoCorrect="off" autoCapitalize="none" spellCheck={false}
               onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => { if (e.key === 'Enter' && trimmed) { e.preventDefault(); applyFont(firstMatched ?? trimmed); } }}
+              onKeyDown={(e) => { if (e.key === 'Enter' && trimmed) { e.preventDefault(); applyFont(firstMatched ?? trimmed, firstMatched === null); } }}
             />
           </div>
           <div className="dci-viewport">
             {!exactMatch && (
-              <button type="button" className="dci-item dci-font-item" onClick={() => applyFont(trimmed)}>
+              <button type="button" className="dci-item dci-font-item" onClick={() => applyFont(trimmed, true)}>
                 <span className="dci-itemLabel">{t('set.fontUseCustom', { name: trimmed })}</span>
               </button>
             )}
@@ -248,7 +251,7 @@ function FontPicker(p: {
             {presets.length > 0 && <div className="dci-font-groupLabel">{t('set.fontGroupPresets')}</div>}
             {presets.map(({ preset, installed }) => {
               const isSys = preset.family === '';
-              return <FontOption key={preset.id} label={isSys ? t('set.fontSystemDefault') : preset.label}
+              return <FontOption key={preset.id} label={isSys ? sysLabel : preset.label}
                 stack={isSys ? DEFAULT_FONT_FALLBACK : buildFontStack(preset.family)} onPick={() => applyFont(preset.family)}
                 active={isSys ? primary === '' : primaryLow === preset.family.toLowerCase()} badge={!isSys && installed ? t('set.fontInstalled') : undefined} />;
             })}
@@ -279,16 +282,15 @@ const LIGATURE_SAMPLE_STYLE = {
   fontFeatureSettings: '"calt" 1, "liga" 1',
 } as const;
 
-function FontLivePreview({ fontFamily, fontSize, ligatures }: { fontFamily: string; fontSize: number; ligatures: boolean }): JSX.Element {
+function FontLivePreview({ fontFamily, primaryFont, fallbackFont, fontSize, ligatures }: { fontFamily: string; primaryFont: string; fallbackFont: string; fontSize: number; ligatures: boolean }): JSX.Element {
   useCustomFonts();
-  const [primary, fallback] = extractFontSlots(fontFamily);
   const statusOf = (name: string): string =>
     name === '' ? `✓ ${t('set.fontStatusSystem')}`
       : isCustomFontLoaded(name) ? `✓ ${t('set.fontStatusLocal', { name })}`
         : isFontAvailable(name) ? `✓ ${t('set.fontStatusLoaded', { name })}`
           : `⚠ ${t('set.fontStatusFallback', { name })}`;
-  const status = `${statusOf(primary)}${fallback ? ` | ${statusOf(fallback)}` : ''}`;
-  const available = (primary === '' || isFontAvailable(primary)) && (fallback === '' || isFontAvailable(fallback));
+  const status = `${statusOf(primaryFont)}${fallbackFont ? ` | ${statusOf(fallbackFont)}` : ''}`;
+  const available = (primaryFont === '' || isFontAvailable(primaryFont)) && (fallbackFont === '' || isFontAvailable(fallbackFont));
   const sampleBase = { fontFamily, fontSize: `${fontSize}px` };
   return (
     <div className="dci-font-preview">
@@ -325,6 +327,13 @@ export function CodinputSettingsSection(): JSX.Element {
   const prefs = usePrefs();
   useT();
   const update = (patch: Partial<CodinputPrefs>): void => { savePrefs(patch); };
+  const handleRemoveCustomFont = (name: string): void => {
+    const low = name.toLowerCase();
+    const patch: Partial<CodinputPrefs> = {};
+    if (prefs.primaryFont.toLowerCase() === low) patch.primaryFont = DEFAULT_PREFS.primaryFont;
+    if (prefs.fallbackFont.toLowerCase() === low) patch.fallbackFont = DEFAULT_PREFS.fallbackFont;
+    if (Object.keys(patch).length > 0) update(patch);
+  };
   const toggleRow = (key: 'enabled' | 'lineNumbers' | 'float3d' | 'previewMono' | 'ligatures' | 'userMarkdown' | 'userMessageMono', titleKey: Parameters<typeof t>[0], descKey: Parameters<typeof t>[0], disabled = false): JSX.Element => (
     <Row key={key} title={t(titleKey)} desc={t(descKey)} disabled={disabled}>
       <Switch on={prefs[key]} label={t(titleKey)} disabled={disabled} onToggle={() => update({ [key]: !prefs[key] })} />
@@ -356,13 +365,14 @@ export function CodinputSettingsSection(): JSX.Element {
 
       <Group title={t('set.groupEditor')}>
         {toggleRow('lineNumbers', 'set.lineNumbers', 'set.lineNumbersDesc')}
-      <div className="dci-font-block">
+        <div className="dci-font-block">
           <Row title={t('set.fontPrimary')} desc={t('set.fontPrimaryDesc')}>
             <FontPicker
               label={t('set.fontPrimary')}
               value={prefs.primaryFont}
               defaultValue={DEFAULT_PREFS.primaryFont}
               onChange={(primaryFont) => update({ primaryFont })}
+              onRemoveFont={handleRemoveCustomFont}
               onStack={(stack) => {
                 const [first, second] = extractFontSlots(stack);
                 update({ primaryFont: first, fallbackFont: second });
@@ -376,10 +386,11 @@ export function CodinputSettingsSection(): JSX.Element {
               value={prefs.fallbackFont}
               defaultValue={DEFAULT_PREFS.fallbackFont}
               onChange={(fallbackFont) => update({ fallbackFont })}
+              onRemoveFont={handleRemoveCustomFont}
               onStack={(stack) => update({ fallbackFont: extractFontSlots(stack)[0] })}
             />
           </Row>
-          <FontLivePreview fontFamily={prefs.fontFamily} fontSize={prefs.fontSize} ligatures={prefs.ligatures} />
+          <FontLivePreview fontFamily={prefs.fontFamily} primaryFont={prefs.primaryFont} fallbackFont={prefs.fallbackFont} fontSize={prefs.fontSize} ligatures={prefs.ligatures} />
         </div>
         <Row title={t('set.fontSize')} desc={t('set.fontSizeDesc')}>
           <FontSizeStepper value={prefs.fontSize} onChange={(fontSize) => update({ fontSize })} />

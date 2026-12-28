@@ -27,6 +27,13 @@ export const FONT_PRESETS: readonly FontPreset[] = Object.freeze([
 export const CSS_GENERIC_FAMILIES = new Set<string>(
   'serif sans-serif monospace cursive fantasy system-ui ui-serif ui-sans-serif ui-monospace ui-rounded math emoji fangsong'.split(' '),
 );
+export const CSS_RESERVED_KEYWORDS = new Set<string>(
+  'initial inherit unset revert revert-layer default'.split(' '),
+);
+const SYSTEM_MONO_PREFIX = 'ui-monospace, SFMono-Regular, Menlo, Consolas';
+const SYSTEM_MONO_PREFIX_LOW = ['ui-monospace', 'sfmono-regular', 'menlo', 'consolas'] as const;
+const VALID_FONT_IDENT_RE = /^(?:[a-zA-Z_]|-[a-zA-Z_-])[a-zA-Z0-9_-]*$/;
+const normalizeFontKey = (name: string): string => unquoteFontName(name).replace(/\s+/g, ' ').trim().toLowerCase();
 
 export function sanitizeFontInput(raw: string): string {
   const cleaned = raw.replace(/[;{}<>\r\n\0]/g, ' ').replace(/\s+/g, ' ').trim();
@@ -42,8 +49,10 @@ export function unquoteFontName(token: string): string {
 export function formatFontFamilyName(name: string): string {
   const plain = unquoteFontName(name).replace(/\s+/g, ' ').trim();
   if (!plain) return '';
-  if (CSS_GENERIC_FAMILIES.has(plain.toLowerCase())) return plain.toLowerCase();
-  return /^[a-zA-Z_-][a-zA-Z0-9_-]*$/.test(plain) ? plain : `'${plain.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
+  const low = plain.toLowerCase();
+  if (CSS_GENERIC_FAMILIES.has(low)) return low;
+  return VALID_FONT_IDENT_RE.test(plain) && !CSS_RESERVED_KEYWORDS.has(low)
+    ? plain : `'${plain.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
 }
 
 export function buildFontStack(input: string): string {
@@ -100,8 +109,50 @@ export function extractFontSlots(fontStack: string): [string, string] {
   ) {
     tokens.splice(tokens.length - fallbackTokens.length);
   }
+  const hasSysPrefix = tokens.length >= SYSTEM_MONO_PREFIX_LOW.length
+    && SYSTEM_MONO_PREFIX_LOW.every((name, idx) => tokens[idx].toLowerCase() === name);
+  if (hasSysPrefix) {
+    const rest = tokens.slice(SYSTEM_MONO_PREFIX_LOW.length)
+      .filter((name) => name !== '' && !CSS_GENERIC_FAMILIES.has(name.toLowerCase()));
+    return ['', rest[0] ?? ''];
+  }
   const chosen = tokens.filter((name) => name !== '' && !CSS_GENERIC_FAMILIES.has(name.toLowerCase()));
   return [chosen[0] ?? '', chosen[1] ?? ''];
+}
+
+export function cleanFontSlot(raw: string): string {
+  const cleaned = sanitizeFontInput(raw);
+  if (!cleaned) return '';
+  for (const token of splitFontStack(cleaned)) {
+    const plain = unquoteFontName(token).replace(/\s+/g, ' ').trim();
+    if (plain && !CSS_GENERIC_FAMILIES.has(plain.toLowerCase())) return plain;
+  }
+  return '';
+}
+
+function fitFormattedStack(items: readonly string[]): string {
+  const seen = new Set<string>();
+  const uniq: string[] = [];
+  for (const item of items) {
+    const key = normalizeFontKey(item);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    uniq.push(item);
+  }
+  if (!uniq.length) return DEFAULT_FONT_FALLBACK;
+  const base = uniq.join(', ');
+  if (base.length <= FONT_FAMILY_MAX) {
+    if (`${base}, ${DEFAULT_FONT_FALLBACK}`.length <= FONT_FAMILY_MAX) return `${base}, ${DEFAULT_FONT_FALLBACK}`;
+    if (`${base}, monospace`.length <= FONT_FAMILY_MAX) return `${base}, monospace`;
+    return base;
+  }
+  const fitting: string[] = [];
+  for (const item of uniq) {
+    const next = fitting.length ? `${fitting.join(', ')}, ${item}` : item;
+    if (`${next}, monospace`.length > FONT_FAMILY_MAX) break;
+    fitting.push(item);
+  }
+  return fitting.length ? `${fitting.join(', ')}, monospace` : DEFAULT_FONT_FALLBACK;
 }
 
 /**
@@ -109,16 +160,26 @@ export function extractFontSlots(fontStack: string): [string, string] {
  * 首选字体缺少某个字形时，浏览器按字符回退到备选字体，最后再回退系统等宽（与 VS Code 一致）。
  */
 export function composeFontStack(primary: string, fallback: string): string {
-  const chosen = [primary, fallback]
-    .map((name) => formatFontFamilyName(sanitizeFontInput(name)))
-    .filter((name) => name !== '' && !CSS_GENERIC_FAMILIES.has(name.toLowerCase()));
-  if (chosen.length === 0) return DEFAULT_FONT_FALLBACK;
-  return buildFontStack(chosen.join(', '));
+  const p = formatFontFamilyName(cleanFontSlot(primary));
+  const f = formatFontFamilyName(cleanFontSlot(fallback));
+  if (!p && !f) return DEFAULT_FONT_FALLBACK;
+  if (!p) {
+    const withPrefix = `${SYSTEM_MONO_PREFIX}, ${f}, monospace`;
+    if (withPrefix.length <= FONT_FAMILY_MAX) return withPrefix;
+    return `${f}, monospace`.length <= FONT_FAMILY_MAX ? `${f}, monospace` : DEFAULT_FONT_FALLBACK;
+  }
+  return fitFormattedStack(f ? [p, f] : [p]);
 }
 
-export const deriveFontNameFromFile = (fileName: string): string =>
-  sanitizeFontInput(fileName.replace(/^.*[\\/]/, '').replace(FONT_FILE_EXT_RE, '').replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim())
-    .slice(0, 80).trim() || 'Custom Font';
+export const deriveFontNameFromFile = (fileName: string): string => {
+  let stem = fileName.replace(/^.*[\\/]/, '').replace(FONT_FILE_EXT_RE, '').replace(/[,_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  for (let i = 0; i < 2; i += 1) {
+    const next = unquoteFontName(stem);
+    if (next === stem) break;
+    stem = next;
+  }
+  return sanitizeFontInput(stem).slice(0, 80).trim() || 'Custom Font';
+};
 
 const PROBE_TEXT = 'mmmmmmmmmmlli0123456789WM@#->中文测试';
 const BASE_FAMILIES = ['monospace', 'sans-serif', 'serif'] as const;
@@ -128,7 +189,7 @@ let measureCtx: CanvasRenderingContext2D | null | undefined;
 export const clearFontAvailabilityCache = (): void => availabilityCache.clear();
 
 export function isFontAvailable(family: string): boolean {
-  const plain = unquoteFontName(family).trim();
+  const plain = unquoteFontName(family).replace(/\s+/g, ' ').trim();
   const key = plain.toLowerCase();
   if (!plain || CSS_GENERIC_FAMILIES.has(key) || loadedFaces.has(key)) return true;
   const cached = availabilityCache.get(key);
@@ -212,7 +273,7 @@ export const getCustomFonts = (): readonly CustomFontMeta[] => customFontsSnapsh
 export const subscribeCustomFonts = (fn: () => void): (() => void) => customFontEmitter.subscribe(fn);
 export const useCustomFonts = (): readonly CustomFontMeta[] => useSyncExternalStore(subscribeCustomFonts, getCustomFonts, getCustomFonts);
 export const isCustomFontLoaded = (family: string): boolean => {
-  const plain = unquoteFontName(family).trim().toLowerCase();
+  const plain = normalizeFontKey(family);
   return plain !== '' && loadedFaces.has(plain);
 };
 
@@ -262,8 +323,19 @@ function registerFace(name: string, face: FontFace, meta: CustomFontMeta): void 
   clearFontAvailabilityCache();
 }
 async function loadFace(name: string, data: ArrayBuffer, epoch: number): Promise<FontFace | null> {
-  const face = new FontFace(formatFontFamilyName(name), data);
-  await face.load();
+  // FontFace 构造器期望裸字体族名；传单引号包裹的字符串会导致 Chromium 中与 CSS font-family 失配（#23）。
+  // 若旧版引擎严格按 CSS Font Loading L3 抛 SyntaxError，再回退到带引号格式重试一次。
+  const plainName = unquoteFontName(name).replace(/\s+/g, ' ').trim() || name;
+  let face: FontFace;
+  try {
+    face = new FontFace(plainName, data);
+    await face.load();
+  } catch (err) {
+    const quoted = formatFontFamilyName(plainName);
+    if (!(err instanceof SyntaxError) || !quoted || quoted === plainName) throw err;
+    face = new FontFace(quoted, data);
+    await face.load();
+  }
   return epoch === fontEpoch ? face : null;
 }
 export async function hydrateCustomFonts(): Promise<void> {

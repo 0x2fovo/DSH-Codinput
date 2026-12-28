@@ -91,8 +91,6 @@ const DICT = {
   'set.fontSampleLigatureOff': ['预览 · 连字已关闭', 'Preview · Ligatures off'],
   'set.float3d': ['3D 悬浮', '3D float'],
   'set.float3dDesc': ['悬浮模式下以视口中心为球心呈 3D 球面朝向，拖动时叠加浮空与惯性回弹，配动态投影与边缘反光', 'In floating mode, orient the card on a subtle sphere around the viewport center with drag lift, inertia settle, dynamic shadows, and rim highlights'],
-  'set.font': ['编辑器字体', 'Editor font'],
-  'set.fontDesc': ['选择预设、本机字体或导入字体文件，自动补全等宽回退链', 'Pick a preset, local system font, or import a font file; monospace fallback is added automatically'],
   'set.fontPrimary': ['首选字体', 'Primary font'],
   'set.fontPrimaryDesc': ['优先用此字体渲染；缺少某个字形时自动退到备选字体（同 VS Code 的 editor.fontFamily）', 'Render glyphs with this font first; missing glyphs fall back to the fallback font (like VS Code editor.fontFamily)'],
   'set.fontFallback': ['备选字体', 'Fallback font'],

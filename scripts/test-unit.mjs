@@ -149,7 +149,7 @@ describe('prefs', () => {
   it('clamps fontSize & sanitizes fontFamily CSS injection', () => {
     eq(p.DEFAULT_PREFS.fontSize, 13);
     eachEq((v) => p.normalizePrefs({ fontSize: v }).fontSize, [[5, p.FONT_SIZE_MIN], [99, p.FONT_SIZE_MAX], [15.6, 16], [Number.NaN, 13], ['16', 13]]);
-    eachEq((v) => p.normalizePrefs({ fontFamily: v }).fontFamily, [[';;;', p.DEFAULT_PREFS.fontFamily], ['Fira Code; color: red', 'Fira Code color: red']]);
+    eachEq((v) => p.normalizePrefs({ fontFamily: v }).fontFamily, [[';;;', p.DEFAULT_PREFS.fontFamily], ['Fira Code; color: red', `'Fira Code color: red', ${mod.fonts.DEFAULT_FONT_FALLBACK}`]]);
   });
 });
 
@@ -852,7 +852,7 @@ describe('fonts & i18n', () => {
     const f = mod.fonts;
     eachEq(f.sanitizeFontInput, [['  Fira Code ; } <script> \n ', 'Fira Code script'], ['   ;;;  ', ''], ['A'.repeat(300), '']]);
     deq(f.splitFontStack(`'JetBrains Mono', "Fira Code", monospace`), [`'JetBrains Mono'`, `"Fira Code"`, 'monospace']);
-    eachEq(f.formatFontFamilyName, [['Fira Code', `'Fira Code'`], ['0xProto', `'0xProto'`], ['Iosevka', 'Iosevka'], ['MONOSPACE', 'monospace'], ['微软雅黑', `'微软雅黑'`]]);
+    eachEq(f.formatFontFamilyName, [['Fira Code', `'Fira Code'`], ['0xProto', `'0xProto'`], ['-0', `'-0'`], ['-1a', `'-1a'`], ['-', `'-'`], ['Default', `'Default'`], ['Initial', `'Initial'`], ['Inherit', `'Inherit'`], ['unset', `'unset'`], ['Revert-Layer', `'Revert-Layer'`], ['Iosevka', 'Iosevka'], ['MONOSPACE', 'monospace'], ['微软雅黑', `'微软雅黑'`]]);
     eachEq(f.buildFontStack, [
       ['', f.DEFAULT_FONT_FAMILY], ['Fira Code', `'Fira Code', ${f.DEFAULT_FONT_FALLBACK}`],
       ['Fira Code, "LXGW WenKai Mono", monospace', `'Fira Code', 'LXGW WenKai Mono', monospace`],
@@ -862,29 +862,84 @@ describe('fonts & i18n', () => {
     const trunc = f.buildFontStack(`${'A'.repeat(240)}, ${'B'.repeat(30)}, monospace`);
     ok(trunc.length <= 256 && trunc.endsWith(', monospace'));
     eachEq(f.extractPrimaryFont, [[f.DEFAULT_FONT_FAMILY, 'JetBrains Mono'], [f.DEFAULT_FONT_FALLBACK, ''], [`"Sarasa Mono SC", monospace`, 'Sarasa Mono SC']]);
-    eachEq(f.deriveFontNameFromFile, [['C:\\fonts\\MapleMono-NF_CN-Regular.woff2', 'MapleMono NF CN Regular'], ['0xProto.otf', '0xProto'], ['.ttf', 'Custom Font']]);
+    eachEq(f.deriveFontNameFromFile, [['C:\\fonts\\MapleMono-NF_CN-Regular.woff2', 'MapleMono NF CN Regular'], ['My,Font-Regular.ttf', 'My Font Regular'], [`'MyFont'.ttf`, 'MyFont'], ['0xProto.otf', '0xProto'], ['.ttf', 'Custom Font']]);
   });
   it('fonts: splits and composes primary + fallback font slots', () => {
     const f = mod.fonts, p = mod.prefs;
+    const sysWithFb = `ui-monospace, SFMono-Regular, Menlo, Consolas, 'LXGW WenKai Mono', monospace`;
     eachDeq(f.extractFontSlots, [
       ['', ['', '']],
       [f.DEFAULT_FONT_FALLBACK, ['', '']],
       [f.DEFAULT_FONT_FAMILY, ['JetBrains Mono', '']],
       [`'JetBrains Mono', 'LXGW WenKai Mono', ${f.DEFAULT_FONT_FALLBACK}`, ['JetBrains Mono', 'LXGW WenKai Mono']],
+      [sysWithFb, ['', 'LXGW WenKai Mono']],
       [`'Fira Code', monospace`, ['Fira Code', '']],
     ]);
+    eachEq(f.cleanFontSlot, [['', ''], ['monospace', ''], [`'Fira Code'`, 'Fira Code'], ['Fira Code, Menlo', 'Fira Code']]);
     eq(f.composeFontStack('', ''), f.DEFAULT_FONT_FALLBACK);
+    eq(f.composeFontStack('', 'LXGW WenKai Mono'), sysWithFb);
     eq(f.composeFontStack('JetBrains Mono', ''), f.DEFAULT_FONT_FAMILY);
     eq(f.composeFontStack('JetBrains Mono', 'LXGW WenKai Mono'), `'JetBrains Mono', 'LXGW WenKai Mono', ${f.DEFAULT_FONT_FALLBACK}`);
     eq(f.composeFontStack('Fira Code ; } <script>', '微软雅黑'), `'Fira Code script', '微软雅黑', ${f.DEFAULT_FONT_FALLBACK}`);
+    eq(f.composeFontStack('Fira Code, Menlo', ''), `'Fira Code', ${f.DEFAULT_FONT_FALLBACK}`);
+    const longComposed = f.composeFontStack('A'.repeat(140), 'B'.repeat(140));
+    ok(longComposed.startsWith('A'.repeat(140)) && longComposed.endsWith(', monospace') && longComposed.length <= f.FONT_FAMILY_MAX);
     deq([p.DEFAULT_PREFS.primaryFont, p.DEFAULT_PREFS.fallbackFont], ['JetBrains Mono', '']);
     const composed = p.normalizePrefs({ primaryFont: 'Fira Code', fallbackFont: 'LXGW WenKai Mono' });
     deq([composed.primaryFont, composed.fallbackFont, composed.fontFamily],
       ['Fira Code', 'LXGW WenKai Mono', `'Fira Code', 'LXGW WenKai Mono', ${f.DEFAULT_FONT_FALLBACK}`]);
+    const quoted = p.normalizePrefs({ primaryFont: `'Fira Code'`, fallbackFont: 'fira code' });
+    deq([quoted.primaryFont, quoted.fallbackFont], ['Fira Code', '']);
     const legacy = p.normalizePrefs({ fontFamily: `'Fira Code', 'LXGW WenKai Mono', ${f.DEFAULT_FONT_FALLBACK}` });
     deq([legacy.primaryFont, legacy.fallbackFont], ['Fira Code', 'LXGW WenKai Mono']);
     eq(p.normalizePrefs({ primaryFont: 'Iosevka', fallbackFont: ';;;' }).fontFamily,
       f.composeFontStack('Iosevka', ''));
+    env.storage.clear();
+    env.setThrowOnSet(false);
+    p.resetPrefsCache();
+    p.savePrefs({ primaryFont: 'Fira Code', fallbackFont: 'LXGW WenKai Mono' });
+    const updated = p.savePrefs({ fontFamily: 'monospace' });
+    deq([updated.fontFamily, updated.primaryFont, updated.fallbackFont], [f.DEFAULT_FONT_FALLBACK, '', '']);
+    p.resetPrefsCache();
+    eq(p.loadPrefs().fontFamily, f.DEFAULT_FONT_FALLBACK);
+    env.storage.clear();
+    p.resetPrefsCache();
+  });
+  it('fonts: custom font import registers unquoted FontFace family name (#23) & retries quoted on SyntaxError', async () => {
+    const f = mod.fonts;
+    const prevFontFace = globalThis.FontFace;
+    const prevDocument = globalThis.document;
+    const created = [];
+    const added = new Set();
+    let failFirstUnquoted = false;
+    class FakeFontFace {
+      constructor(family, data) {
+        if (failFirstUnquoted && family === '0xProto Mono') {
+          failFirstUnquoted = false;
+          throw new SyntaxError('strict parser');
+        }
+        this.family = family;
+        this.data = data;
+      }
+      async load() { return this; }
+    }
+    globalThis.FontFace = function (family, data) { const face = new FakeFontFace(family, data); created.push(face); return face; };
+    globalThis.document = { fonts: { add: (face) => added.add(face), delete: (face) => added.delete(face) } };
+    try {
+      const meta = await f.importCustomFontFile({ name: 'JetBrainsMapleMono-Regular.ttf', size: 16, arrayBuffer: async () => new ArrayBuffer(16) });
+      eq(meta.name, 'JetBrainsMapleMono Regular');
+      eq(created.length, 1);
+      eq(created[0].family, 'JetBrainsMapleMono Regular');
+      eq(f.isCustomFontLoaded('JetBrainsMapleMono   Regular'), true);
+      failFirstUnquoted = true;
+      const meta2 = await f.importCustomFontFile({ name: '0xProto-Mono.otf', size: 16, arrayBuffer: async () => new ArrayBuffer(16) });
+      eq(meta2.name, '0xProto Mono');
+      eq(created[1].family, `'0xProto Mono'`);
+    } finally {
+      f.disposeCustomFonts();
+      globalThis.FontFace = prevFontFace;
+      globalThis.document = prevDocument;
+    }
   });
   it('fonts: FontImportError produces typed codes & localized error messages', async () => {
     const { importCustomFontFile, FontImportError } = mod.fonts;
