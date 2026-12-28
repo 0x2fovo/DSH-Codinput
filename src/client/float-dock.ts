@@ -53,13 +53,13 @@ export function computeDockVisualBox(
   const colR = hasSeat ? clamp(seat.right, colL, safeW) : safeW;
   const colW = Math.max(0, colR - colL);
   const prefW = colW > 0 ? Math.min(760, Math.max(220, colW - VISUAL_MARGIN * 2)) : 760;
-  const width = Math.round(Math.min(prefW, Math.max(1, safeW - VISUAL_MARGIN * 2)));
+  const width = Math.floor(Math.min(prefW, Math.max(1, safeW - VISUAL_MARGIN * 2)));
   const cx = colW > 0 ? (colL + colR) / 2 : safeW / 2;
-  const left = Math.round(clamp(cx - width / 2, VISUAL_MARGIN, Math.max(VISUAL_MARGIN, safeW - width - VISUAL_MARGIN)));
-  const height = Math.round(clamp(Math.min(124, zone.bottom - zone.top), 64, Math.max(64, safeH - VISUAL_MARGIN * 2)));
+  const left = Math.floor(clamp(cx - width / 2, VISUAL_MARGIN, Math.max(VISUAL_MARGIN, safeW - width - VISUAL_MARGIN)));
+  const height = Math.floor(clamp(Math.min(124, zone.bottom - zone.top), 64, Math.max(64, safeH - VISUAL_MARGIN * 2)));
   const defaultBottom = zone.bottom - VISUAL_MARGIN;
   const anchorBottom = typeof statsTop === 'number' && Number.isFinite(statsTop) ? Math.min(defaultBottom, statsTop - 2) : defaultBottom;
-  const top = Math.round(clamp(anchorBottom - height, VISUAL_MARGIN, Math.max(VISUAL_MARGIN, safeH - height - VISUAL_MARGIN)));
+  const top = Math.floor(clamp(anchorBottom - height, VISUAL_MARGIN, Math.max(VISUAL_MARGIN, safeH - height - VISUAL_MARGIN)));
   return { left, top, width, height };
 }
 

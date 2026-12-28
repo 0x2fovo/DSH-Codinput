@@ -677,6 +677,10 @@ describe('float3d, float-dock & float-flip', () => {
     const narrow = computeDockVisualBox(null, computeDockZone(null, 320, 500), 320, 500);
     deq([visual.width, visual.left, aboveStats.top + aboveStats.height, wrapped.top + wrapped.height, narrow.left, narrow.width], [760, 340, 866, 838, 12, 296]);
     ok(visual.top >= 12 && visual.top + visual.height <= 888 && aboveStats.top < visual.top);
+    for (const fw of [25.5, 99.5]) {
+      const fBox = computeDockVisualBox(null, computeDockZone(null, fw, 0), fw, 0);
+      ok(fBox.left >= 12 && fBox.left + fBox.width <= Math.max(13, fw - 12));
+    }
     const zZone = computeDockZone({ left: 0, right: 0, top: 0, bottom: 0 }, Number.NaN, Number.POSITIVE_INFINITY);
     const zBox = computeDockVisualBox({ left: 0, right: 0, top: 0, bottom: 0 }, zZone, 800, 600, Number.NaN);
     ok(Number.isFinite(zZone.left) && Number.isFinite(zZone.bottom) && zBox.width > 0 && Number.isFinite(zBox.left) && Number.isFinite(zBox.top));
