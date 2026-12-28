@@ -83,6 +83,39 @@ export const extractPrimaryFont = (fontStack: string): string =>
     ? ''
     : (splitFontStack(fontStack).map(unquoteFontName).find((p) => p && !CSS_GENERIC_FAMILIES.has(p.toLowerCase())) ?? '');
 
+/**
+ * 从 CSS font-family 栈中拆出用户显式选择的前两个字体（首选 + 备选）：
+ * 剥离末尾自动补全的 DEFAULT_FONT_FALLBACK 和通用族名，兼容旧版单字体与自定义字体栈偏好。
+ */
+export function extractFontSlots(fontStack: string): [string, string] {
+  const cleaned = sanitizeFontInput(fontStack);
+  if (cleaned === '') return ['', ''];
+  const tokens = splitFontStack(cleaned).map(unquoteFontName);
+  const fallbackTokens = splitFontStack(DEFAULT_FONT_FALLBACK).map(unquoteFontName);
+  while (
+    tokens.length >= fallbackTokens.length &&
+    fallbackTokens.every(
+      (name, index) => tokens[tokens.length - fallbackTokens.length + index].toLowerCase() === name.toLowerCase(),
+    )
+  ) {
+    tokens.splice(tokens.length - fallbackTokens.length);
+  }
+  const chosen = tokens.filter((name) => name !== '' && !CSS_GENERIC_FAMILIES.has(name.toLowerCase()));
+  return [chosen[0] ?? '', chosen[1] ?? ''];
+}
+
+/**
+ * 将首选字体与备选字体合成为 CSS font-family 栈：
+ * 首选字体缺少某个字形时，浏览器按字符回退到备选字体，最后再回退系统等宽（与 VS Code 一致）。
+ */
+export function composeFontStack(primary: string, fallback: string): string {
+  const chosen = [primary, fallback]
+    .map((name) => formatFontFamilyName(sanitizeFontInput(name)))
+    .filter((name) => name !== '' && !CSS_GENERIC_FAMILIES.has(name.toLowerCase()));
+  if (chosen.length === 0) return DEFAULT_FONT_FALLBACK;
+  return buildFontStack(chosen.join(', '));
+}
+
 export const deriveFontNameFromFile = (fileName: string): string =>
   sanitizeFontInput(fileName.replace(/^.*[\\/]/, '').replace(FONT_FILE_EXT_RE, '').replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim())
     .slice(0, 80).trim() || 'Custom Font';

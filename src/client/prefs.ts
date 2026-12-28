@@ -3,7 +3,7 @@ import { useCallback, useSyncExternalStore } from 'react';
 import { createEmitter } from './emitter';
 import {
   DEFAULT_FONT_FAMILY, FONT_FAMILY_MAX, FONT_SIZE_DEFAULT,
-  FONT_SIZE_MAX, FONT_SIZE_MIN, sanitizeFontInput,
+  FONT_SIZE_MAX, FONT_SIZE_MIN, composeFontStack, extractFontSlots, sanitizeFontInput,
 } from './fonts';
 import { hotkeysConflict, isValidHotkey, normalizeHotkey } from './hotkey';
 import { clamp } from './util';
@@ -15,7 +15,8 @@ export type CodinputMode = 'normal' | 'float' | 'side';
 export interface CodinputPrefs {
   enabled: boolean; userMarkdown: boolean; lineNumbers: boolean;
   previewMono: boolean; userMessageMono: boolean; ligatures: boolean;
-  fontFamily: string; fontSize: number; sendHotkey: Hotkey; lineBreakHotkey: Hotkey;
+  fontFamily: string; primaryFont: string; fallbackFont: string;
+  fontSize: number; sendHotkey: Hotkey; lineBreakHotkey: Hotkey;
   defaultEdit: boolean; defaultPreview: boolean; defaultLive: boolean; composerBodyHeight: number | null;
   mode: CodinputMode; float3d: boolean;
   floatX: number | null; floatY: number | null; floatW: number | null; floatH: number | null;
@@ -24,7 +25,8 @@ export interface CodinputPrefs {
 export const DEFAULT_PREFS: Readonly<CodinputPrefs> = Object.freeze({
   enabled: true, userMarkdown: true, lineNumbers: true,
   previewMono: true, userMessageMono: true, ligatures: true,
-  fontFamily: DEFAULT_FONT_FAMILY, fontSize: FONT_SIZE_DEFAULT,
+  fontFamily: DEFAULT_FONT_FAMILY, primaryFont: 'JetBrains Mono', fallbackFont: '',
+  fontSize: FONT_SIZE_DEFAULT,
   sendHotkey: 'mod+enter', lineBreakHotkey: 'enter',
   defaultEdit: true, defaultPreview: false, defaultLive: false, composerBodyHeight: null,
   mode: 'normal', float3d: false, floatX: null, floatY: null, floatW: null, floatH: null,
@@ -77,8 +79,22 @@ export function normalizePrefs(input: unknown): CodinputPrefs {
   for (const k of BOOL_KEYS) {
     prefs[k] = readBool(raw[k], LEGACY_MONO_KEYS.has(k) && legacyMono !== undefined ? legacyMono : DEFAULT_PREFS[k]);
   }
-  const font = typeof raw['fontFamily'] === 'string' ? sanitizeFontInput(raw['fontFamily']) : '';
-  if (font.length > 0 && font.length <= FONT_FAMILY_MAX) prefs.fontFamily = font;
+  const cleanedFont = typeof raw['fontFamily'] === 'string' ? sanitizeFontInput(raw['fontFamily']) : '';
+  const legacySlots = cleanedFont.length > 0 && cleanedFont.length <= FONT_FAMILY_MAX
+    ? extractFontSlots(cleanedFont) : ['', ''];
+  const hasPrimary = typeof raw['primaryFont'] === 'string';
+  const hasFallback = typeof raw['fallbackFont'] === 'string';
+  prefs.primaryFont = hasPrimary
+    ? sanitizeFontInput(raw['primaryFont'] as string).slice(0, FONT_FAMILY_MAX)
+    : cleanedFont.length > 0 ? legacySlots[0] : DEFAULT_PREFS.primaryFont;
+  prefs.fallbackFont = hasFallback
+    ? sanitizeFontInput(raw['fallbackFont'] as string).slice(0, FONT_FAMILY_MAX)
+    : hasPrimary ? '' : legacySlots[1];
+  if (hasPrimary || hasFallback) {
+    prefs.fontFamily = composeFontStack(prefs.primaryFont, prefs.fallbackFont);
+  } else if (cleanedFont.length > 0 && cleanedFont.length <= FONT_FAMILY_MAX) {
+    prefs.fontFamily = cleanedFont;
+  }
   if (typeof raw['fontSize'] === 'number' && Number.isFinite(raw['fontSize'])) {
     prefs.fontSize = clamp(Math.round(raw['fontSize']), FONT_SIZE_MIN, FONT_SIZE_MAX);
   }

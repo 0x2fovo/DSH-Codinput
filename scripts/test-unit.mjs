@@ -864,6 +864,28 @@ describe('fonts & i18n', () => {
     eachEq(f.extractPrimaryFont, [[f.DEFAULT_FONT_FAMILY, 'JetBrains Mono'], [f.DEFAULT_FONT_FALLBACK, ''], [`"Sarasa Mono SC", monospace`, 'Sarasa Mono SC']]);
     eachEq(f.deriveFontNameFromFile, [['C:\\fonts\\MapleMono-NF_CN-Regular.woff2', 'MapleMono NF CN Regular'], ['0xProto.otf', '0xProto'], ['.ttf', 'Custom Font']]);
   });
+  it('fonts: splits and composes primary + fallback font slots', () => {
+    const f = mod.fonts, p = mod.prefs;
+    eachDeq(f.extractFontSlots, [
+      ['', ['', '']],
+      [f.DEFAULT_FONT_FALLBACK, ['', '']],
+      [f.DEFAULT_FONT_FAMILY, ['JetBrains Mono', '']],
+      [`'JetBrains Mono', 'LXGW WenKai Mono', ${f.DEFAULT_FONT_FALLBACK}`, ['JetBrains Mono', 'LXGW WenKai Mono']],
+      [`'Fira Code', monospace`, ['Fira Code', '']],
+    ]);
+    eq(f.composeFontStack('', ''), f.DEFAULT_FONT_FALLBACK);
+    eq(f.composeFontStack('JetBrains Mono', ''), f.DEFAULT_FONT_FAMILY);
+    eq(f.composeFontStack('JetBrains Mono', 'LXGW WenKai Mono'), `'JetBrains Mono', 'LXGW WenKai Mono', ${f.DEFAULT_FONT_FALLBACK}`);
+    eq(f.composeFontStack('Fira Code ; } <script>', '微软雅黑'), `'Fira Code script', '微软雅黑', ${f.DEFAULT_FONT_FALLBACK}`);
+    deq([p.DEFAULT_PREFS.primaryFont, p.DEFAULT_PREFS.fallbackFont], ['JetBrains Mono', '']);
+    const composed = p.normalizePrefs({ primaryFont: 'Fira Code', fallbackFont: 'LXGW WenKai Mono' });
+    deq([composed.primaryFont, composed.fallbackFont, composed.fontFamily],
+      ['Fira Code', 'LXGW WenKai Mono', `'Fira Code', 'LXGW WenKai Mono', ${f.DEFAULT_FONT_FALLBACK}`]);
+    const legacy = p.normalizePrefs({ fontFamily: `'Fira Code', 'LXGW WenKai Mono', ${f.DEFAULT_FONT_FALLBACK}` });
+    deq([legacy.primaryFont, legacy.fallbackFont], ['Fira Code', 'LXGW WenKai Mono']);
+    eq(p.normalizePrefs({ primaryFont: 'Iosevka', fallbackFont: ';;;' }).fontFamily,
+      f.composeFontStack('Iosevka', ''));
+  });
   it('fonts: FontImportError produces typed codes & localized error messages', async () => {
     const { importCustomFontFile, FontImportError } = mod.fonts;
     const offZh = mod.i18n.installI18n({ register: () => () => {}, bind: () => (k) => k, getSnapshot: () => ({ active: 'zh' }), subscribe: () => () => {} });
