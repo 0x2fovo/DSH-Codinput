@@ -2,6 +2,33 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.7.4] — 2026-12-29（双字体回退设置、自定义字体连字符修复与 `float-dock` 小数视口取整修复）
+
+### 新增
+
+- **双字体回退设置（PR #24，贡献者 `@Mrneet`；`src/client/fonts.ts`、`prefs.ts`、`settings.tsx`、`i18n.ts`）**：
+  - 将编辑器字体偏好拆分为 `primaryFont`（首选字体）与 `fallbackFont`（备选字体）双槽位，合成为 CSS `font-family` 栈，首选字体缺字时按字符回退到备选字体（对齐 VS Code `editor.fontFamily` 体验），并保留系统等宽兜底。
+  - 字体选择器支持双槽位独立配置、粘贴 CSS 栈、导入/扫描字体、默认值重置及 `emptyLabel` 搜索匹配；支持跨槽位重置已删除的本地字体。
+  - 以双槽位作为唯一真源（`prefs.fontFamily` 始终由 `composeFontStack` 派生），支持「系统等宽 + 备选字体」正确顺序与 `extractFontSlots` 往返；`FontLivePreview` 直接读取双槽状态。
+
+### 修复
+
+- **自定义字体文件名含连字符时不生效（#23，`@linyao52`；`src/client/fonts.ts`）**：
+  - `loadFace` 优先传入裸字体族名（`new FontFace(plainName, ...)`），避免单引号进入族名导致 Chromium CSS 查表失配；旧版严格解析抛 `SyntaxError` 时回退带引号格式重试。
+  - `deriveFontNameFromFile` 过滤逗号并剥离首尾匹配引号；`isFontAvailable` / `isCustomFontLoaded` 折叠内部连续空格。
+  - 补齐长字体栈（>256 字符）逐项截断、CSS 保留关键字（`initial` / `inherit` / `unset` / `revert` / `revert-layer` / `default`）与非合法标识符加引号；清理未引用的 `i18n` 键。
+- **`float-dock` 视觉框小数视口越界（BUG-27；`src/client/float-dock.ts`）**：
+  - 将视觉框 `width`、`left`、`height`、`top` 从 `Math.round` 改为 `Math.floor`，消除小数视口（如 `25.5`、`99.5`）因四舍五入导致的 `0.5px` 越界。
+- **测试断言与回归覆盖（`scripts/test-unit.mjs`、`scripts/pbt/pbt-fonts-float-geometry.test.mjs`、`pbt-ui-overlays-lifecycle.test.mjs`）**：
+  - 对齐 `ContextGauge` 在缺失 token 数时返回 `null` 的 PBT 断言。
+  - 补充双字体回退、连字符字体导入与 `SyntaxError` 回退、CSS 保留关键字加引号及 `float-dock` 小数视口回归测试。
+
+### 质量与验证
+
+- `scripts/test-unit.mjs` 扩充至 **14 组 / 53 项**测试全部通过（含全部 7 组 PBT 套件）。
+- `npm run prepublishOnly`（`typecheck` + `test` 53/53 + `check:popup` + `build`）与 `node --check lib/index.js` 全过。
+- `lib/client.js`：`3,582,701 B`（gzip `1,172,254 B` / brotli `977,914 B`），md5 `d8a6a4865c8a05d01540e9d137ad63dc`，sha256 `34418501b83b2949d3c5a5e0f331ade23e2f8fcab9ac64791f65f79ef9878d6e`。
+
 ## [0.7.3] — 2026-12-27（适配 `@deepseek-ai/dsh@0.4.0-rc.1`、自绘 UI 像素级对齐与健壮性加固）
 
 ### 新增与适配
