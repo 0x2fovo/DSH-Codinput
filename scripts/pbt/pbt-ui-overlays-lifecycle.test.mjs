@@ -1141,4 +1141,71 @@ describe('BUG-39: FloatingShell viewport-clamped drag/8-way resize bounds & embe
       { numRuns: PBT_DOM_RUNS },
     );
   });
+
+  it('keeps floating shell below desktop titlebar clearance (--dsh-frame-top-clearance / windows / darwin) and resets in fullscreen', async () => {
+    const { floatingShell, prefs } = h.modules;
+    const { React } = h;
+    const root = h.document.documentElement;
+    const restoreRoot = () => {
+      root.style.removeProperty('--dsh-frame-top-clearance');
+      root.removeAttribute('data-fullscreen');
+      root.removeAttribute('data-windows-titlebar');
+      root.removeAttribute('data-platform');
+    };
+
+    try {
+      restoreRoot();
+      h.setViewport(1280, 720);
+      assert.equal(floatingShell.readFloatMinTop(), 12);
+
+      root.style.setProperty('--dsh-frame-top-clearance', '38px');
+      assert.equal(floatingShell.readFloatMinTop(), 50);
+
+      // Even if an old pref persisted floatY=12 inside the titlebar, render & north resize clamp to minTop (50)
+      resetPrefs();
+      prefs.savePrefs({ mode: 'float', floatX: 200, floatY: 12, floatW: 520, floatH: 200 });
+      const mounted = await h.renderReact(
+        React.createElement(
+          floatingShell.FloatingShell,
+          { occurrence: 'main' },
+          React.createElement('div', { className: 'inner-child' }, 'child'),
+        ),
+      );
+      try {
+        const portalFloat = h.document.body.querySelector('.dci-float');
+        assert.ok(portalFloat);
+        assert.equal(parseFloat(portalFloat.style.top), 50);
+        mockElementBox(portalFloat, { left: 200, top: 50, width: 520, height: 200 });
+
+        const nGrip = portalFloat.querySelector('.dci-float-grip[data-dir="n"]');
+        assert.ok(nGrip);
+        await h.act(async () => {
+          nGrip.dispatchEvent(new h.window.PointerEvent('pointerdown', { button: 0, pointerId: 77, clientX: 400, clientY: 50, bubbles: true }));
+          h.window.dispatchEvent(new h.window.PointerEvent('pointermove', { pointerId: 77, clientX: 400, clientY: -40 }));
+          h.window.dispatchEvent(new h.window.PointerEvent('pointerup', { pointerId: 77, clientX: 400, clientY: -40 }));
+        });
+        assert.equal(parseFloat(portalFloat.style.top), 50);
+        assert.equal(parseFloat(portalFloat.style.height), 200);
+      } finally {
+        await mounted.unmount();
+        floatingShell.cancelFloatDrag();
+        h.flushRaf();
+      }
+
+      // Fullscreen drops clearance back to default margin
+      root.setAttribute('data-fullscreen', '');
+      assert.equal(floatingShell.readFloatMinTop(), 12);
+      root.removeAttribute('data-fullscreen');
+
+      // Fallback when --dsh-frame-top-clearance is absent on Windows / macOS desktop
+      root.style.removeProperty('--dsh-frame-top-clearance');
+      root.setAttribute('data-windows-titlebar', '');
+      assert.equal(floatingShell.readFloatMinTop(), 52);
+      root.removeAttribute('data-windows-titlebar');
+      root.setAttribute('data-platform', 'darwin');
+      assert.equal(floatingShell.readFloatMinTop(), 52);
+    } finally {
+      restoreRoot();
+    }
+  });
 });

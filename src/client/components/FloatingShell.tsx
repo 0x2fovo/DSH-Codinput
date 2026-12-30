@@ -15,6 +15,7 @@ import { clamp, prefersReducedMotion, subscribeReducedMotion } from '../util';
 const HINT_REVEAL_PX = 3;
 const FLASH_MS = 320;
 const FLOAT_MARGIN = 12;
+const DESKTOP_TITLEBAR_FALLBACK = 40;
 const DETACH_PX = 6;
 const FLOAT_DEFAULT_W = 720;
 const FLOAT_MIN_W = 360;
@@ -31,8 +32,22 @@ interface FloatDragSession {
 }
 export interface FloatDragContext { sessionId?: string; barRoot?: HTMLElement | null; occurrence?: 'main' | 'embedded' }
 
+export function readFloatMinTop(margin = FLOAT_MARGIN): number {
+  if (typeof document === 'undefined' || !document.documentElement) return margin;
+  const root = document.documentElement;
+  if (root.hasAttribute('data-fullscreen')) return margin;
+  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+    const clearance = Number.parseFloat(window.getComputedStyle(root).getPropertyValue('--dsh-frame-top-clearance'));
+    if (Number.isFinite(clearance) && clearance > 0) return Math.max(margin, Math.ceil(clearance) + margin);
+  }
+  if (root.hasAttribute('data-windows-titlebar') || root.getAttribute('data-platform') === 'darwin') {
+    return Math.max(margin, DESKTOP_TITLEBAR_FALLBACK + margin);
+  }
+  return margin;
+}
+
 const maxFloatW = () => Math.max(FLOAT_MIN_W, window.innerWidth - FLOAT_MARGIN * 2);
-const maxFloatH = () => Math.max(FLOAT_MIN_H, window.innerHeight - FLOAT_MARGIN * 2);
+const maxFloatH = (minTop = readFloatMinTop()) => Math.max(FLOAT_MIN_H, window.innerHeight - minTop - FLOAT_MARGIN);
 const selectFloat3d = (p: CodinputPrefs) => p.float3d;
 
 let floatDrag: FloatDragSession | null = null;
@@ -93,8 +108,9 @@ export function beginFloatDrag(event: React.PointerEvent<HTMLDivElement>, contex
   const anchorRect = (fromFloat ? shell : zone.closest('[data-composer-card]'))?.getBoundingClientRect();
   const targetFloatW = Math.min(loadPrefs().floatW ?? FLOAT_DEFAULT_W, maxFloatW());
   const width = fromFloat ? (anchorRect?.width || targetFloatW) : targetFloatW;
+  const minTop = readFloatMinTop();
   const clampX = (x: number) => clamp(x, FLOAT_MARGIN, Math.max(FLOAT_MARGIN, window.innerWidth - width - FLOAT_MARGIN));
-  const clampY = (y: number) => clamp(y, FLOAT_MARGIN, Math.max(FLOAT_MARGIN, window.innerHeight - 96));
+  const clampY = (y: number) => clamp(y, minTop, Math.max(minTop, window.innerHeight - 96));
   const rawDX = event.clientX - (anchorRect?.left ?? event.clientX);
   const grabDX = fromFloat ? clamp(rawDX, 0, width) : clamp((rawDX / (anchorRect?.width || width)) * width, 0, width);
   const grabDY = clamp(event.clientY - (anchorRect?.top ?? event.clientY), 0, anchorRect?.height || FLOAT_MIN_H);
@@ -224,10 +240,11 @@ export function FloatingShell(props: { children: JSX.Element; occurrence?: 'main
     return () => { unlisten(); cleanupResizeRef.current?.(); cleanupResizeRef.current = null; };
   }, []);
 
+  const minTop = readFloatMinTop();
   const w = Math.min(geom.w, maxFloatW());
-  const h = geom.h === null ? null : Math.min(geom.h, maxFloatH());
+  const h = geom.h === null ? null : Math.min(geom.h, maxFloatH(minTop));
   const left = clamp(geom.x, FLOAT_MARGIN, Math.max(FLOAT_MARGIN, window.innerWidth - w - FLOAT_MARGIN));
-  const top = clamp(geom.y, FLOAT_MARGIN, Math.max(FLOAT_MARGIN, window.innerHeight - 96));
+  const top = clamp(geom.y, minTop, Math.max(minTop, window.innerHeight - 96));
   const boxRef = useRef<FloatGeom>({ x: left, y: top, w, h });
   boxRef.current = { x: left, y: top, w, h };
 
@@ -330,6 +347,7 @@ export function FloatingShell(props: { children: JSX.Element; occurrence?: 'main
     const right = start.x + startW;
     const bottom = start.y + startH;
     const resizesH = dir.includes('n') || dir.includes('s');
+    const resizeMinTop = readFloatMinTop();
     let moved = false;
 
     const onMove = (e: PointerEvent) => {
@@ -341,7 +359,7 @@ export function FloatingShell(props: { children: JSX.Element; occurrence?: 'main
       if (dir.includes('e')) nextW = clamp(startW + dx, FLOAT_MIN_W, Math.max(FLOAT_MIN_W, window.innerWidth - FLOAT_MARGIN - start.x));
       if (dir.includes('w')) { x = clamp(start.x + dx, FLOAT_MARGIN, right - FLOAT_MIN_W); nextW = right - x; }
       if (dir.includes('s')) nextH = clamp(startH + dy, FLOAT_MIN_H, Math.max(FLOAT_MIN_H, window.innerHeight - FLOAT_MARGIN - start.y));
-      if (dir.includes('n')) { y = clamp(start.y + dy, FLOAT_MARGIN, bottom - FLOAT_MIN_H); nextH = bottom - y; }
+      if (dir.includes('n')) { y = clamp(start.y + dy, resizeMinTop, Math.max(resizeMinTop, bottom - FLOAT_MIN_H)); nextH = Math.max(FLOAT_MIN_H, bottom - y); }
       setGeom({ x, y, w: Math.round(nextW), h: resizesH ? Math.round(nextH) : start.h });
       notifyFloatMotion();
     };

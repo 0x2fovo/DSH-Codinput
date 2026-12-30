@@ -2,6 +2,22 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.7.5] — 2026-12-30（修复悬浮卡片拖到窗口顶部后无法拖走）
+
+### 修复
+
+- **悬浮卡片拖到桌面端窗口顶部后无法拖走（`src/client/components/FloatingShell.tsx`、`src/client/styles.ts`）**：
+  - 新增 `readFloatMinTop()`，优先读取宿主 `--dsh-frame-top-clearance`（`data-fullscreen` 时归零；缺失且存在 `data-windows-titlebar` 或 `data-platform="darwin"` 时回退 `40px`）并保留 `FLOAT_MARGIN`（`12px`）间距，避免卡片顶部拖拽条、模式按钮与上边缩放手柄进入无边框标题栏区域。
+  - 在 `beginFloatDrag`、渲染夹取（已持久化的 `floatY=12` 旧配置会自动下移避让）、`maxFloatH` 与上边缩放（`dir.includes('n')`）中统一使用该下限，并保证 `nextH >= FLOAT_MIN_H`。
+  - 为 `.dci-float`、`.dci-float-grip`、`.dci-float-dragzone` 增加 `-webkit-app-region: no-drag; app-region: no-drag;`，防止指针事件被 Electron 窗口拖拽拦截。
+- **回归测试（`scripts/pbt/pbt-ui-overlays-lifecycle.test.mjs`）**：
+  - 补充桌面标题栏避让用例，覆盖 `--dsh-frame-top-clearance` 渲染/上边缩放夹取、`data-fullscreen` 归零以及 Windows / macOS 标题栏属性回退。
+
+### 质量与验证
+
+- `npm run typecheck`、`npm test`（**14 组 / 53 项**全过）、`npm run check:popup` 与 `npm run build`（含 `node --check lib/client.js`）全过，并确认压缩产物保留全部 6 处 `app-region:no-drag` 声明。
+- `lib/client.js`：`3,583,400 B`（gzip `1,169,672 B` / brotli `977,872 B`），md5 `e071b530aa322fc6c7634f418c90e304`，sha256 `04b2dc3b9f1266b14a8acf04390630fcb5023d22d95bda9cee8c829cb58eb788`。
+
 ## [0.7.4] — 2026-12-29（双字体回退设置、自定义字体连字符修复与 `float-dock` 小数视口取整修复）
 
 ### 新增
