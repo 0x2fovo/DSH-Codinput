@@ -32,6 +32,9 @@ An editor-style input panel, right where the DeepSeek Harness chat composer used
 
 Three mutually exclusive forms sharing one official input machine and one draft — never coexisting with the official composer.
 
+<details>
+<summary></summary>
+
 ### Three forms
 
 | Form | How to enter | Notes |
@@ -82,7 +85,12 @@ Live Preview, split preview, and user-message bubbles share one rendering pipeli
 | Normal card shell, toolbar chrome (`+` / send / stop), attachment intake handlers, context-occupancy ring, settings controls, user-message bubble shell | **Replicated official** | Corresponding JSX is private inside official entries and not exported; replicated value-for-value using host tokens and live host state |
 | CodeMirror 6 editor (ShadowRoot-isolated), Live Preview, split preview, floating/3D float/sidebar forms & four-side adaptive overlay host, Markdown pipeline, hotkey recorder | **Plugin-owned** | No host equivalent; colors inherit from official `--dsw-*` tokens |
 
+</details>
+
 ## Installation
+
+<details>
+<summary></summary>
 
 Requires **desktop DSH `0.2.2-rc.3`** (Electron, host npm `next` channel; `latest` is still `0.2.2-rc.1`). Ships as a self-contained `dsh.client` bundle with **zero runtime transitive dependencies**. `dsh web` and older hosts are no longer maintained.
 
@@ -115,7 +123,12 @@ Replace `desktop` with your local profile name. Restart the desktop app afterwar
 
 - **Manual profile config** (`~/.dsh/profiles/desktop/package.json`): add `"dsh-codinput": "^0.7.2"` to `dependencies`, append `"dsh-codinput"` to `dsh.profile.bundles`, run `dsh plugin --profile desktop install`, and restart the desktop app.
 
+</details>
+
 ## Theme / skin
+
+<details>
+<summary></summary>
 
 Codinput ships no palette of its own — every color inherits from the host's `--dsw-*` design tokens (light/dark follows the host):
 
@@ -124,7 +137,12 @@ Codinput ships no palette of its own — every color inherits from the host's `-
 - **Stable class prefix**: outer elements carry `dci-` classes (`.dci-bar-root`, `.dci-card`, `.dci-send`, `.dci-menu`, `.dci-stat-root`, `.dci-ball`, etc.). Styles are injected once into `<style id="dsh-codinput-styles">`, so skins injected afterwards override with standard CSS specificity.
 - **ShadowRoot boundary**: `.cm-editor` and `.dci-pos` mount inside `.dci-cm-host`'s open ShadowRoot to isolate typing from host-wide style recalculation. `--dsw-*` / `--dsh-scrollbar-*` CSS variables and `color` inherit automatically, while external `.cm-*` selectors do not cross the shadow boundary; the editor font follows the user preference.
 
+</details>
+
 ## Development & verification
+
+<details>
+<summary></summary>
 
 ```bash
 npm install              # install devDependencies (bundler / typecheck)
@@ -137,16 +155,23 @@ npm run prepublishOnly   # full release gate (typecheck + test + build, incl. ch
 
 See [TESTING.md](./TESTING.md) (manual smoke & release checklists), [scripts/verify/README.md](./scripts/verify/README.md) (isolated-host CDP probes), and [CHANGELOG.md](./CHANGELOG.md).
 
+</details>
+
 ## Third-party attribution
+
+<details>
+<summary></summary>
 
 - **DeepSeek Harness** (`@deepseek-ai/dsh`, MIT License, Copyright (c) 2026 DeepSeek): several SVG icon paths (permission shield glyphs, plus, paperclip, arrow-up, send/stop, generic file glyph, etc.) and CSS values for the composer card and fallback attachment rail are replicated under the MIT license; original notices are retained in [NOTICE](./NOTICE) alongside [LICENSE](./LICENSE).
 - **Bundled dependencies** (bundled into `lib/client.js`, zero external runtime deps): CodeMirror 6 (MIT), marked (MIT), DOMPurify (Apache-2.0 / MPL-2.0 dual-licensed, used under Apache-2.0), highlight.js (BSD-3-Clause), KaTeX (MIT), and Mermaid (MIT). Full versions and notices are retained in [NOTICE](./NOTICE).
 
+</details>
+
 ## Support
 
-If this project helps you, you are welcome to buy me a bowl of rice 🍚:
+If this project helps you, consider buying me a coffee ☕:
 
-![0x2f's tip QR code (buy me a bowl of rice)](./assets/donate-qr.jpg)
+[![Ko-fi](https://img.shields.io/badge/Ko--fi-0x2fovo-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/0x2fovo) [![Afdian](https://img.shields.io/badge/Afdian-0x2fovo-946CE6)](https://afdian.com/a/0x2fovo)
 
 ## License
 

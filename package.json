@@ -22,6 +22,16 @@
   "bugs": {
     "url": "https://github.com/0x2fovo/DSH-Codinput/issues"
   },
+  "funding": [
+    {
+      "type": "ko-fi",
+      "url": "https://ko-fi.com/0x2fovo"
+    },
+    {
+      "type": "afdian",
+      "url": "https://afdian.com/a/0x2fovo"
+    }
+  ],
   "main": "./lib/index.js",
   "exports": {
     ".": "./lib/index.js",

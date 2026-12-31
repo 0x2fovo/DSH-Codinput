@@ -32,6 +32,9 @@
 
 三态单实例，共用同一台官方输入机与同一份草稿，绝不与官方输入框共存。
 
+<details>
+<summary></summary>
+
 ### 三种形态
 
 | 形态 | 进入方式 | 说明 |
@@ -82,7 +85,12 @@
 | 普通形态卡片外壳、工具行框架与 `+`/发送/停止钮、附件入口逻辑、上下文占用小圈、设置页控件、用户消息气泡外壳 | **复刻官方** | 对应 JSX 位于官方私有组件内部且不导出，按官方 CSS / token / 语义逐值复刻并接入官方状态源 |
 | CodeMirror 6 编辑器（ShadowRoot 隔离）、实时预览（Live Preview）、编辑/预览分屏、悬浮/3D 悬浮/侧栏形态与四向自适应宿主、Markdown 管线、快捷键录制器 | **插件自有** | 宿主无对应能力，外观色彩取自官方 `--dsw-*` token |
 
+</details>
+
 ## 安装
+
+<details>
+<summary></summary>
 
 要求：**桌面版 DSH `0.2.2-rc.3`**（Electron，宿主 npm `next` 频道；`latest` 仍为 `0.2.2-rc.1`，完整能力需 rc.3）。插件以 `dsh.client` bundle 注入渲染层，**0 运行时传递依赖**；`dsh web` 与更早宿主不再维护。
 
@@ -115,7 +123,12 @@ dsh plugin --profile desktop add dsh-codinput
 
 - **手写 profile 配置**（`~/.dsh/profiles/desktop/package.json`）：将 `"dsh-codinput": "^0.7.2"` 加入 `dependencies`、将 `"dsh-codinput"` 追加到 `dsh.profile.bundles` 末尾，执行 `dsh plugin --profile desktop install` 后重启桌面版。
 
+</details>
+
 ## 主题 / 皮肤
+
+<details>
+<summary></summary>
 
 Codinput 不自带配色，全部颜色继承自宿主的 `--dsw-*` 设计 token（自动跟随亮/暗主题）：
 
@@ -124,7 +137,12 @@ Codinput 不自带配色，全部颜色继承自宿主的 `--dsw-*` 设计 token
 - **稳定类名前缀**：外层元素统一使用 `dci-` 前缀（`.dci-bar-root`、`.dci-card`、`.dci-send`、`.dci-menu`、`.dci-stat-root`、`.dci-ball` 等），样式一次性注入 `<style id="dsh-codinput-styles">`，皮肤在其后注入即可按常规优先级覆盖。
 - **ShadowRoot 边界**：`.cm-editor` 与 `.dci-pos` 挂载在 `.dci-cm-host` 的 open ShadowRoot 内以隔离宿主样式重算；`--dsw-*` / `--dsh-scrollbar-*` 变量与 `color` 自动穿透继承，外部 `.cm-*` 选择器不直接穿透，编辑器字体由用户偏好控制。
 
+</details>
+
 ## 开发与验证
+
+<details>
+<summary></summary>
 
 ```bash
 npm install              # 安装开发依赖（打包与类型检查）
@@ -137,16 +155,25 @@ npm run prepublishOnly   # 完整发布门禁（typecheck + test + build，含 c
 
 更多说明见 [TESTING.md](./TESTING.md)（手工冒烟与版本验收清单）、[scripts/verify/README.md](./scripts/verify/README.md)（隔离宿主 CDP 自动化探针）与 [CHANGELOG.md](./CHANGELOG.md)。
 
+</details>
+
 ## 第三方归属
+
+<details>
+<summary></summary>
 
 - **DeepSeek Harness**（`@deepseek-ai/dsh`，MIT License，Copyright (c) 2026 DeepSeek）：部分 SVG 图标路径（权限盾牌系列、plus / paperclip / arrow-up / 发送与停止 / 通用文件图形等）及输入框卡片、附件轨兜底视图的 CSS 取值复刻自官方包，原始版权与许可声明保留在 [NOTICE](./NOTICE) 与 [LICENSE](./LICENSE)。
 - **内置前端依赖**（随 `lib/client.js` 打包，终端用户零运行时传递依赖）：CodeMirror 6（MIT）、marked（MIT）、DOMPurify（Apache-2.0 / MPL-2.0 双许可，按 Apache-2.0 使用）、highlight.js（BSD-3-Clause）、KaTeX（MIT）、Mermaid（MIT）。完整版本与版权清单见 [NOTICE](./NOTICE)。
 
+</details>
+
 ## 支持
 
-如果这个项目对你有帮助，欢迎请我吃碗白饭 🍚：
+如果这个项目对你有帮助，欢迎请我喝杯咖啡 ☕：
 
-![0x2f 的赞赏码（请我吃白饭）](./assets/donate-qr.jpg)
+[![爱发电](https://img.shields.io/badge/%E7%88%B1%E5%8F%91%E7%94%B5-0x2fovo-946CE6)](https://afdian.com/a/0x2fovo) [![Ko-fi](https://img.shields.io/badge/Ko--fi-0x2fovo-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/0x2fovo)
+
+![0x2f 的赞赏码（请我喝杯咖啡）](./assets/donate-qr.jpg)
 
 ## 许可
 
