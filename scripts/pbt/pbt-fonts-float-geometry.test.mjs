@@ -473,8 +473,18 @@ describe('Group D & E (pure): Fonts, 3D Float, Dock, FLIP & Overlay Geometry (BU
 
           const plane = parseCssTransformPlane(`matrix3d(${M.map((n) => n.toExponential(14)).join(', ')})`);
           if (plane === null) {
-            // Only null when M is indistinguishable from identity
-            ok(Math.abs(rxDeg) < 1e-4 && Math.abs(ryDeg) < 1e-4 && Math.abs(tx) < 1e-5 && Math.abs(ty) < 1e-5);
+            // Only null when every projected homography entry is within the identity epsilon
+            ok(
+              Math.abs(M[0] - 1) < 1e-6 &&
+                Math.abs(M[5] - 1) < 1e-6 &&
+                Math.abs(M[15] - 1) < 1e-6 &&
+                Math.abs(M[1]) < 1e-6 &&
+                Math.abs(M[4]) < 1e-6 &&
+                Math.abs(M[3]) < 1e-9 &&
+                Math.abs(M[7]) < 1e-9 &&
+                Math.abs(M[12]) < 1e-6 &&
+                Math.abs(M[13]) < 1e-6,
+            );
             return;
           }
           const wp = M[3] * u + M[7] * v + M[15];
